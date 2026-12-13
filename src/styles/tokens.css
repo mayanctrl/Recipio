@@ -1,0 +1,75 @@
+:root {
+  /* Official Recipio Brand Palette */
+  --recipio-charcoal: #36454f;
+  --recipio-silver: #c0c0c0;
+  --recipio-forest: #228b22;
+  --recipio-obsidian: #0b1215;
+  --recipio-pale-mint: #d1fae5;
+  --recipio-emerald: #00b571;
+  --recipio-royal-green: #1a472a;
+  --recipio-deep-green: #046307;
+  --recipio-white: #ffffff;
+
+  /* Semantic Surfaces */
+  --bg-app: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f6fefa;
+  --bg-mint-soft: #f8fefb;
+  --bg-dropzone: #fafefc;
+  --bg-ai-banner: #e8fcf2;
+  --border-ai-banner: #99e1c6;
+  --bg-sidebar: #1a472a;
+  --bg-sidebar-active: rgba(255, 255, 255, 0.12);
+  --bg-sidebar-hover: rgba(255, 255, 255, 0.07);
+
+  /* Text & Borders */
+  --text-primary: #0b1215;
+  --text-secondary: #36454f;
+  --text-muted: #64748b;
+  --text-placeholder: #85888a;
+  --text-sidebar-muted: #dafbea;
+  --text-sidebar-sub: #d8fbe9;
+  --text-accent: #046307;
+
+  --border-default: #d9d9d9;
+  --border-header: #dfdfdf;
+  --border-input: #d3d3d3;
+  --border-divider: #e6e6e6;
+
+  /* Chart Neutral */
+  --chart-bar-muted: #c6d1ca;
+
+  /* Motion Tokens (Emil Kowalski easing & timing) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-fast: 150ms;
+  --duration-ui: 200ms;
+  --duration-drawer: 260ms;
+}
+
+.dark {
+  --bg-app: #0b1215;
+  --bg-surface: #111b20;
+  --bg-subtle: #152329;
+  --bg-mint-soft: #10241b;
+  --bg-dropzone: #11201a;
+  --bg-ai-banner: #0f2c1f;
+  --border-ai-banner: #1f5c3e;
+  --bg-sidebar: #12331e;
+  --bg-sidebar-active: rgba(255, 255, 255, 0.14);
+  --bg-sidebar-hover: rgba(255, 255, 255, 0.08);
+
+  --text-primary: #f4f7f6;
+  --text-secondary: #b4c2c9;
+  --text-muted: #8a9ba3;
+  --text-placeholder: #7a8b94;
+  --text-accent: #34d399;
+
+  --border-default: #22323a;
+  --border-header: #1e2d35;
+  --border-input: #2a3c45;
+  --border-divider: #1d2b33;
+
+  --chart-bar-muted: #2d4438;
+}

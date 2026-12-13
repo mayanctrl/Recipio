@@ -1,0 +1,405 @@
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import * as Checkbox from "@radix-ui/react-checkbox";
+import {
+  AlertCircle,
+  Bell,
+  CalendarClock,
+  CalendarX,
+  Check,
+  CheckCheck,
+  MailOpen,
+  RotateCcw,
+  ScanLine,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/common/Button";
+import { Card } from "@/components/common/Card";
+import { EmptyState } from "@/components/common/EmptyState";
+import { useApp } from "@/context/AppContext";
+import { cn } from "@/lib/utils";
+import type { NotificationCategory, NotificationItem } from "@/types/recipio";
+import { getReturnStatus, getWarrantyDaysLeft, getWarrantyStatus } from "@/utils/format";
+
+const TABS: Array<{ id: "all" | NotificationCategory; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "warranty", label: "Warranty" },
+  { id: "returns", label: "Returns" },
+  { id: "system", label: "System" },
+];
+
+export function NotificationsPage() {
+  const {
+    notifications,
+    purchases,
+    unreadCount,
+    globalSearch,
+    preferences,
+    markNotificationRead,
+    markAllNotificationsRead,
+    deleteNotification,
+    clearReadNotifications,
+    updateReminderSchedule,
+    setSelectedPurchaseId,
+  } = useApp();
+  const navigate = useNavigate();
+
+  const [activeTab, setActiveTab] = useState<"all" | NotificationCategory>("all");
+  const [schedule, setSchedule] = useState(preferences.reminderSchedule);
+
+  useEffect(() => {
+    setSchedule(preferences.reminderSchedule);
+  }, [preferences.reminderSchedule]);
+
+  const expiredCount = useMemo(
+    () => purchases.filter((p) => getWarrantyStatus(p) === "expired").length,
+    [purchases]
+  );
+
+  const upcomingRemindersCount = useMemo(() => {
+    const warrantyDeadlines = purchases.filter((p) => {
+      const s = getWarrantyStatus(p);
+      return (s === "active" || s === "expiring_soon") && getWarrantyDaysLeft(p) <= 30;
+    }).length;
+    const returnDeadlines = purchases.filter((p) => {
+      const rs = getReturnStatus(p);
+      return rs === "open" || rs === "closing_soon";
+    }).length;
+    return warrantyDeadlines + returnDeadlines;
+  }, [purchases]);
+
+  const tabCounts = useMemo(() => {
+    return {
+      all: notifications.length,
+      warranty: notifications.filter((n) => n.category === "warranty").length,
+      returns: notifications.filter((n) => n.category === "returns").length,
+      system: notifications.filter((n) => n.category === "system").length,
+    };
+  }, [notifications]);
+
+  const readCount = notifications.length - unreadCount;
+
+  const filtered = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    return notifications.filter((item) => {
+      if (activeTab !== "all" && item.category !== activeTab) return false;
+      if (q) {
+        return (
+          item.title.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q) ||
+          (item.relatedProductName ?? "").toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [notifications, activeTab, globalSearch]);
+
+  const renderIcon = (item: NotificationItem) => {
+    if (item.actionType === "retry") {
+      return (
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-[var(--border-default)] text-[var(--text-secondary)]">
+          <AlertCircle size={19} />
+        </span>
+      );
+    }
+    if (item.urgent && item.category === "warranty") {
+      return (
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] bg-[#0b1215] text-[#00b571] dark:bg-[#00b571] dark:text-[#0b1215]">
+          <ShieldCheck size={19} />
+        </span>
+      );
+    }
+    if (item.category === "returns") {
+      return (
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] bg-[#d1fae5] text-[#1a472a] dark:bg-[#1a472a] dark:text-[#d1fae5]">
+          <RotateCcw size={19} />
+        </span>
+      );
+    }
+    if (item.category === "warranty") {
+      return (
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] bg-[#d1fae5] text-[#1a472a] dark:bg-[#1a472a] dark:text-[#d1fae5]">
+          <ShieldCheck size={19} />
+        </span>
+      );
+    }
+    return (
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] bg-[#d1fae5] text-[#1a472a] dark:bg-[#1a472a] dark:text-[#d1fae5]">
+        <ScanLine size={19} />
+      </span>
+    );
+  };
+
+  const scheduleRows: Array<{ key: "days30" | "days7" | "days3" | "days1"; label: string }> = [
+    { key: "days30", label: "30 days before expiry" },
+    { key: "days7", label: "7 days before expiry" },
+    { key: "days3", label: "3 days before expiry" },
+    { key: "days1", label: "1 day before expiry" },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-[28px] font-normal tracking-[-0.02em] text-[var(--text-primary)]">
+            Reminders &amp; Notifications
+          </h1>
+          <p className="mt-1 text-[15px] text-[var(--text-secondary)]">
+            Never miss an important purchase deadline.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={readCount === 0}
+            onClick={clearReadNotifications}
+          >
+            <Trash2 size={15} />
+            Clear Read
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={unreadCount === 0}
+            onClick={markAllNotificationsRead}
+          >
+            <CheckCheck size={16} />
+            Mark All as Read
+          </Button>
+        </div>
+      </section>
+
+      {/* 3 Summary Cards */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Card className="flex items-center justify-between p-5">
+          <div>
+            <p className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Unread Notifications
+            </p>
+            <p className="mt-1 text-[24px] font-normal tabular-nums text-[var(--text-primary)]">
+              {unreadCount}
+            </p>
+          </div>
+          <span className="flex size-10 items-center justify-center rounded-[8px] bg-[#d1fae5] text-[#1a472a] dark:bg-[#1a472a] dark:text-[#d1fae5]">
+            <MailOpen size={20} />
+          </span>
+        </Card>
+
+        <Card className="flex items-center justify-between p-5">
+          <div>
+            <p className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Upcoming Reminders
+            </p>
+            <p className="mt-1 text-[24px] font-normal tabular-nums text-[var(--text-primary)]">
+              {upcomingRemindersCount}
+            </p>
+          </div>
+          <span className="flex size-10 items-center justify-center rounded-[8px] bg-[#d1fae5] text-[#1a472a] dark:bg-[#1a472a] dark:text-[#d1fae5]">
+            <CalendarClock size={20} />
+          </span>
+        </Card>
+
+        <Card className="flex items-center justify-between p-5">
+          <div>
+            <p className="text-[12px] font-medium text-[var(--text-secondary)]">
+              Expired Deadlines
+            </p>
+            <p className="mt-1 text-[24px] font-normal tabular-nums text-[var(--text-primary)]">
+              {expiredCount}
+            </p>
+          </div>
+          <span className="flex size-10 items-center justify-center rounded-[8px] border border-[var(--border-default)] text-[var(--text-secondary)]">
+            <CalendarX size={20} />
+          </span>
+        </Card>
+      </section>
+
+      {/* Main Content + Reminder Schedule */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Notifications Feed */}
+        <div className="space-y-4 lg:col-span-8">
+          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-default)] pb-3">
+            {TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  "btn-press rounded-[8px] px-3.5 py-1.5 text-[12px] font-medium transition-colors",
+                  activeTab === tab.id
+                    ? "bg-[#d1fae5] text-[#1a472a] dark:bg-[#1a472a] dark:text-[#d1fae5]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                )}
+              >
+                {tab.label} ({tabCounts[tab.id]})
+              </button>
+            ))}
+          </div>
+
+          {filtered.length === 0 ? (
+            <EmptyState
+              icon={<Bell size={22} />}
+              title="No notifications in this view"
+              description="You're all caught up on reminders and system alerts."
+            />
+          ) : (
+            <Card className="divide-y divide-[var(--border-divider)] overflow-hidden">
+              {filtered.map((item) => (
+                <article
+                  key={item.id}
+                  className={cn(
+                    "flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:justify-between transition-colors",
+                    !item.read && "bg-[var(--bg-mint-soft)]"
+                  )}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    {renderIcon(item)}
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        {!item.read && (
+                          <span
+                            aria-label="Unread"
+                            className="size-2 shrink-0 rounded-full bg-[#00b571]"
+                          />
+                        )}
+                        <h2 className="text-[15px] font-medium text-[var(--text-primary)]">
+                          {item.title}
+                        </h2>
+                      </div>
+                      <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                        {item.description}
+                      </p>
+                      <p className="text-[12px] font-medium text-[var(--text-muted)]">
+                        {item.timestamp}
+                        {item.relatedProductName ? ` • ${item.relatedProductName}` : ""}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2 self-end sm:self-start">
+                    {!item.read && (
+                      <button
+                        type="button"
+                        onClick={() => markNotificationRead(item.id)}
+                        className="rounded-[8px] border border-[var(--border-default)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                      >
+                        Mark read
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markNotificationRead(item.id);
+                        if (item.actionType === "retry") {
+                          navigate("/scanner?mode=manual");
+                        } else if (item.relatedPurchaseId) {
+                          const exists = purchases.some((p) => p.id === item.relatedPurchaseId);
+                          if (exists) {
+                            setSelectedPurchaseId(item.relatedPurchaseId);
+                          } else {
+                            toast.info("Receipt no longer in vault", {
+                              description: "This purchase was previously removed from Receipt Vault.",
+                            });
+                          }
+                        }
+                      }}
+                      className="rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-[#046307] hover:bg-[#d1fae5]/60 dark:text-[#34d399]"
+                    >
+                      {item.actionType === "retry" ? "Retry" : "View Details"}
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`Delete notification: ${item.title}`}
+                      onClick={() => deleteNotification(item.id)}
+                      className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </Card>
+          )}
+        </div>
+
+        {/* Custom Reminder Schedule */}
+        <aside className="lg:col-span-4">
+          <Card className="space-y-5 p-6">
+            <div>
+              <h2 className="text-[18px] font-medium text-[var(--text-primary)]">
+                Custom Reminder Schedule
+              </h2>
+              <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
+                Choose when Recipio alerts you before a deadline.
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              {scheduleRows.map((row) => {
+                const checked = schedule[row.key];
+                return (
+                  <label
+                    key={row.key}
+                    className="flex cursor-pointer items-center justify-between rounded-[8px] border border-[var(--border-header)] px-3.5 py-3 transition-colors hover:bg-[var(--bg-subtle)]"
+                  >
+                    <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                      {row.label}
+                    </span>
+                    <Checkbox.Root
+                      checked={checked}
+                      onCheckedChange={(val) =>
+                        setSchedule((prev) => ({ ...prev, [row.key]: Boolean(val) }))
+                      }
+                      className={cn(
+                        "flex size-4 items-center justify-center rounded-[5px] border transition-colors",
+                        checked
+                          ? "border-[#1a472a] bg-[#1a472a] text-white"
+                          : "border-[var(--border-input)] bg-[var(--bg-surface)]"
+                      )}
+                    >
+                      <Checkbox.Indicator>
+                        <Check size={12} strokeWidth={3} />
+                      </Checkbox.Indicator>
+                    </Checkbox.Root>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="border-t border-[var(--border-divider)] pt-4">
+              <label
+                htmlFor="custom-reminder-date"
+                className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]"
+              >
+                Custom Reminder Date
+              </label>
+              <input
+                id="custom-reminder-date"
+                type="date"
+                value={schedule.customDate}
+                onChange={(e) => setSchedule((prev) => ({ ...prev, customDate: e.target.value }))}
+                className="h-[38px] w-full rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3.5 text-[14px] text-[var(--text-primary)]"
+              />
+            </div>
+
+            <Button
+              variant="primary"
+              size="md"
+              className="w-full"
+              onClick={() => updateReminderSchedule(schedule)}
+            >
+              Save Reminder Preferences
+            </Button>
+          </Card>
+        </aside>
+      </section>
+    </div>
+  );
+}
