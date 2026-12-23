@@ -1,58 +1,58 @@
-import {
-  INITIAL_NOTIFICATIONS,
-  INITIAL_PREFERENCES,
-  INITIAL_PURCHASES,
-  INITIAL_USER_PROFILE,
-} from "@/data/mockData";
-import type { AppPreferences, AuthState, NotificationItem, Purchase, UserProfile } from "@/types/recipio";
+/**
+ * Application Data Service Facade.
+ *
+ * Right now this exports an `IndexedDbDataAdapter` instance for local testing.
+ * When Supabase is integrated later, create `SupabaseDataAdapter` implementing
+ * `RecipioDataAdapter` and call `setDataAdapter(new SupabaseDataAdapter(...))`
+ * (or swap the default instance below). No business logic changes required.
+ */
 
-const KEYS = {
-  PURCHASES: "recipio_purchases_v1",
-  NOTIFICATIONS: "recipio_notifications_v1",
-  PROFILE: "recipio_profile_v1",
-  PREFERENCES: "recipio_preferences_v1",
-  AUTH: "recipio_auth_v1",
-} as const;
+import type { RecipioDataAdapter } from "./dataAdapter";
+import { IndexedDbDataAdapter } from "./indexedDbAdapter";
 
-function readJSON<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
+let activeAdapter: RecipioDataAdapter = new IndexedDbDataAdapter();
+
+/** Returns the active data adapter (IndexedDB today, Supabase later). */
+export function getDataAdapter(): RecipioDataAdapter {
+  return activeAdapter;
 }
 
-function writeJSON<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors in demo mode
-  }
+/** Replaces the active data adapter (useful for tests or future Supabase plug-in). */
+export function setDataAdapter(adapter: RecipioDataAdapter): void {
+  activeAdapter = adapter;
 }
 
+/** Convenience reference to the active adapter. */
 export const storageService = {
-  getPurchases: (): Purchase[] => readJSON(KEYS.PURCHASES, INITIAL_PURCHASES),
-  savePurchases: (items: Purchase[]): void => writeJSON(KEYS.PURCHASES, items),
-
-  getNotifications: (): NotificationItem[] => readJSON(KEYS.NOTIFICATIONS, INITIAL_NOTIFICATIONS),
-  saveNotifications: (items: NotificationItem[]): void => writeJSON(KEYS.NOTIFICATIONS, items),
-
-  getProfile: (): UserProfile => readJSON(KEYS.PROFILE, INITIAL_USER_PROFILE),
-  saveProfile: (profile: UserProfile): void => writeJSON(KEYS.PROFILE, profile),
-
-  getPreferences: (): AppPreferences => readJSON(KEYS.PREFERENCES, INITIAL_PREFERENCES),
-  savePreferences: (prefs: AppPreferences): void => writeJSON(KEYS.PREFERENCES, prefs),
-
-  getAuth: (): AuthState => readJSON(KEYS.AUTH, { isAuthenticated: true, keepSignedIn: true }),
-  saveAuth: (auth: AuthState): void => writeJSON(KEYS.AUTH, auth),
-
-  resetDemo: (): void => {
-    try {
-      Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
-    } catch {
-      // ignore
-    }
+  get adapter(): RecipioDataAdapter {
+    return activeAdapter;
   },
+  init: () => activeAdapter.init(),
+  markInitialized: () => activeAdapter.markInitialized(),
+  listPurchases: () => activeAdapter.listPurchases(),
+  savePurchases: (items: Parameters<RecipioDataAdapter["savePurchases"]>[0]) =>
+    activeAdapter.savePurchases(items),
+  upsertPurchase: (item: Parameters<RecipioDataAdapter["upsertPurchase"]>[0]) =>
+    activeAdapter.upsertPurchase(item),
+  deletePurchase: (id: string) => activeAdapter.deletePurchase(id),
+  deletePurchasesBulk: (ids: string[]) => activeAdapter.deletePurchasesBulk(ids),
+  listNotifications: () => activeAdapter.listNotifications(),
+  saveNotifications: (items: Parameters<RecipioDataAdapter["saveNotifications"]>[0]) =>
+    activeAdapter.saveNotifications(items),
+  listReminders: () => activeAdapter.listReminders(),
+  saveReminders: (items: Parameters<RecipioDataAdapter["saveReminders"]>[0]) =>
+    activeAdapter.saveReminders(items),
+  getProfile: () => activeAdapter.getProfile(),
+  saveProfile: (profile: Parameters<RecipioDataAdapter["saveProfile"]>[0]) =>
+    activeAdapter.saveProfile(profile),
+  getPreferences: () => activeAdapter.getPreferences(),
+  savePreferences: (prefs: Parameters<RecipioDataAdapter["savePreferences"]>[0]) =>
+    activeAdapter.savePreferences(prefs),
+  getAuth: () => activeAdapter.getAuth(),
+  saveAuth: (auth: Parameters<RecipioDataAdapter["saveAuth"]>[0]) => activeAdapter.saveAuth(auth),
+  saveReceiptFile: (record: Parameters<RecipioDataAdapter["saveReceiptFile"]>[0]) =>
+    activeAdapter.saveReceiptFile(record),
+  getReceiptFile: (purchaseId: string) => activeAdapter.getReceiptFile(purchaseId),
+  deleteReceiptFile: (purchaseId: string) => activeAdapter.deleteReceiptFile(purchaseId),
+  clearAllData: () => activeAdapter.clearAllData(),
 };

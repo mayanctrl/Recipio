@@ -25,10 +25,14 @@ export function SettingsPage() {
     preferences,
     updatePreferences,
     setTheme,
+    storageAdapterName,
+    browserNotificationPermission,
+    enableBrowserNotifications,
     exportPurchasesCsv,
     exportVaultBackup,
     importVaultBackup,
     downloadAllReceipts,
+    clearAllLocalData,
     restoreDemoData,
     signOut,
     deleteAccountReset,
@@ -44,6 +48,7 @@ export function SettingsPage() {
 
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
   const [pwdCurrent, setPwdCurrent] = useState("");
   const [pwdNew, setPwdNew] = useState("");
@@ -370,10 +375,41 @@ export function SettingsPage() {
               <div className="flex items-center justify-between gap-4 py-3">
                 <div>
                   <p className="text-[14px] font-medium text-[var(--text-primary)]">
+                    Browser Notifications
+                  </p>
+                  <p className="text-[13px] text-[var(--text-secondary)]">
+                    Desktop alerts via Web Notifications API (permission: {browserNotificationPermission})
+                  </p>
+                </div>
+                <Switch.Root
+                  aria-label="Browser Notifications"
+                  checked={
+                    Boolean(preferences.notifications.browserNotifications) &&
+                    browserNotificationPermission === "granted"
+                  }
+                  onCheckedChange={(checked) => {
+                    if (checked && browserNotificationPermission !== "granted") {
+                      void enableBrowserNotifications();
+                      return;
+                    }
+                    updatePreferences((prev) => ({
+                      ...prev,
+                      notifications: { ...prev.notifications, browserNotifications: checked },
+                    }));
+                  }}
+                  className="relative h-6 w-11 shrink-0 rounded-full bg-[var(--border-input)] transition-colors data-[state=checked]:bg-[#1a472a]"
+                >
+                  <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[22px]" />
+                </Switch.Root>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-3">
+                <div>
+                  <p className="text-[14px] font-medium text-[var(--text-primary)]">
                     Email Notifications
                   </p>
                   <p className="text-[13px] text-[var(--text-secondary)]">
-                    Receive warranty and return alerts at {email}
+                    Preference saved for {email} — actual delivery requires future Supabase Edge Functions
                   </p>
                 </div>
                 <Switch.Root
@@ -446,6 +482,9 @@ export function SettingsPage() {
             <h2 className="text-[18px] font-medium text-[var(--text-primary)]">
               Data Management &amp; Security
             </h2>
+            <p className="text-[12.5px] text-[var(--text-secondary)]">
+              Active storage adapter: <span className="font-medium text-[var(--text-primary)]">{storageAdapterName}</span>
+            </p>
 
             <input
               ref={backupInputRef}
@@ -471,6 +510,9 @@ export function SettingsPage() {
                 onClick={() => backupInputRef.current?.click()}
               >
                 Import JSON Backup
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => setClearDialogOpen(true)}>
+                Clear All Receipts
               </Button>
               <Button variant="secondary" size="sm" onClick={() => setRestoreDialogOpen(true)}>
                 Restore Demo Data
@@ -559,6 +601,16 @@ export function SettingsPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={clearDialogOpen}
+        onOpenChange={setClearDialogOpen}
+        title="Clear all stored receipts?"
+        description="This permanently removes all receipts, saved receipt files, reminders, and notifications from your local IndexedDB store so you can test empty states."
+        confirmLabel="Clear All"
+        destructive
+        onConfirm={clearAllLocalData}
+      />
 
       <ConfirmDialog
         open={restoreDialogOpen}

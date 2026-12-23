@@ -8,14 +8,8 @@ import { StatusBadge } from "@/components/common/StatusBadge";
 import { useApp } from "@/context/AppContext";
 import { cn } from "@/lib/utils";
 import type { ReturnStatus, WarrantyStatus } from "@/types/recipio";
-import {
-  formatDate,
-  getReturnDaysLeft,
-  getReturnStatus,
-  getWarrantyCoverageElapsedPct,
-  getWarrantyDaysLeft,
-  getWarrantyStatus,
-} from "@/utils/format";
+import { formatDate } from "@/utils/format";
+import { evaluateReturnWindow, evaluateWarranty } from "@/warranty/warrantyEngine";
 
 export function WarrantyReturnsPage() {
   const {
@@ -50,8 +44,9 @@ export function WarrantyReturnsPage() {
 
   const warrantyItems = useMemo(() => {
     return purchases
-      .filter((p) => p.warrantyDurationMonths > 0)
-      .filter((p) => {
+      .map((p) => ({ purchase: p, evalData: evaluateWarranty(p) }))
+      .filter((entry) => entry.evalData.hasWarranty)
+      .filter(({ purchase: p }) => {
         if (!searchLower) return true;
         return (
           p.productName.toLowerCase().includes(searchLower) ||
@@ -59,34 +54,38 @@ export function WarrantyReturnsPage() {
           (p.warrantyProvider ?? "").toLowerCase().includes(searchLower)
         );
       })
-      .map((p) => ({
+      .map(({ purchase: p, evalData }) => ({
         purchase: p,
-        status: getWarrantyStatus(p),
-        daysLeft: getWarrantyDaysLeft(p),
-        elapsedPct: getWarrantyCoverageElapsedPct(p),
+        status: evalData.status,
+        daysLeft: evalData.daysRemaining,
+        daysOverdue: evalData.daysOverdue,
+        elapsedPct: evalData.elapsedPct,
+        label: evalData.label,
       }))
       .sort((a, b) => {
         const rank = (s: WarrantyStatus) =>
           s === "expiring_soon" ? 0 : s === "active" ? 1 : 2;
         if (rank(a.status) !== rank(b.status)) return rank(a.status) - rank(b.status);
-        return a.daysLeft - b.daysLeft;
+        return a.status === "expired" ? a.daysOverdue - b.daysOverdue : a.daysLeft - b.daysLeft;
       });
   }, [purchases, searchLower]);
 
   const returnItems = useMemo(() => {
     return purchases
-      .filter((p) => Boolean(p.returnDeadline))
-      .filter((p) => {
+      .map((p) => ({ purchase: p, evalData: evaluateReturnWindow(p) }))
+      .filter((entry) => entry.evalData.hasReturnWindow)
+      .filter(({ purchase: p }) => {
         if (!searchLower) return true;
         return (
           p.productName.toLowerCase().includes(searchLower) ||
           p.vendor.toLowerCase().includes(searchLower)
         );
       })
-      .map((p) => ({
+      .map(({ purchase: p, evalData }) => ({
         purchase: p,
-        status: getReturnStatus(p),
-        daysLeft: getReturnDaysLeft(p),
+        status: evalData.status,
+        daysLeft: evalData.daysRemaining,
+        label: evalData.label,
       }))
       .sort((a, b) => {
         const rank = (s: ReturnStatus) =>
@@ -97,17 +96,13 @@ export function WarrantyReturnsPage() {
   }, [purchases, searchLower]);
 
   const metrics = useMemo(() => {
-    const allWarranties = purchases.filter((p) => p.warrantyDurationMonths > 0);
-    const active = allWarranties.filter((p) => {
-      const s = getWarrantyStatus(p);
-      return s === "active" || s === "expiring_soon";
-    }).length;
-    const expiringSoon = allWarranties.filter((p) => getWarrantyStatus(p) === "expiring_soon").length;
-    const expired = allWarranties.filter((p) => getWarrantyStatus(p) === "expired").length;
-    const activeReturns = purchases.filter((p) => {
-      const rs = getReturnStatus(p);
-      return rs === "open" || rs === "closing_soon";
-    }).length;
+    const evalWarranties = purchases
+      .map((p) => evaluateWarranty(p))
+      .filter((w) => w.hasWarranty);
+    const active = evalWarranties.filter((w) => w.isActive).length;
+    const expiringSoon = evalWarranties.filter((w) => w.status === "expiring_soon").length;
+    const expired = evalWarranties.filter((w) => w.isExpired).length;
+    const activeReturns = purchases.filter((p) => evaluateReturnWindow(p).isEligible).length;
 
     return { active, expiringSoon, expired, activeReturns };
   }, [purchases]);
@@ -295,7 +290,7 @@ export function WarrantyReturnsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-divider)]">
-                    {filteredWarranties.map(({ purchase, status, daysLeft, elapsedPct }) => (
+                    {filteredWarranties.map(({ purchase, status, elapsedPct, label }) => (
                       <tr key={purchase.id} className="hover:bg-[var(--bg-subtle)]/60">
                         <td className="px-5 py-4">
                           <p className="text-[14px] font-medium text-[var(--text-primary)]">
@@ -311,14 +306,16 @@ export function WarrantyReturnsPage() {
                           {purchase.vendor}
                         </td>
                         <td className="px-5 py-4 text-[14px] text-[var(--text-primary)]">
-                          {purchase.warrantyDurationMonths} Months
+                          {purchase.warrantyDurationMonths > 0
+                            ? `${purchase.warrantyDurationMonths} Months`
+                            : "Custom expiry"}
                         </td>
                         <td className="px-5 py-4 text-[14px] tabular-nums text-[var(--text-primary)]">
                           {formatDate(purchase.warrantyExpiryDate, preferences.dateFormat)}
                         </td>
                         <td className="px-5 py-4 min-w-[170px]">
                           <div className="flex items-center justify-between text-[11px] font-medium tabular-nums text-[var(--text-primary)]">
-                            <span>{daysLeft} days left</span>
+                            <span>{label}</span>
                             <span>{elapsedPct}%</span>
                           </div>
                           <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-divider)]">

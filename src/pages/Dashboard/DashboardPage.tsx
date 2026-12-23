@@ -18,13 +18,13 @@ import { EmptyState } from "@/components/common/EmptyState";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { useApp } from "@/context/AppContext";
 import {
+  computeDashboardMetrics,
+  computeUpcomingDeadlines,
+} from "@/services/analyticsService";
+import {
   buildSpendingSeries,
-  DEMO_REFERENCE_DATE,
   formatCurrency,
   formatDate,
-  getReturnDaysLeft,
-  getReturnStatus,
-  getWarrantyDaysLeft,
   getWarrantyStatus,
 } from "@/utils/format";
 
@@ -36,88 +36,26 @@ export function DashboardPage() {
   const [chartRange, setChartRange] = useState<ChartRange>("6m");
   const [addModalOpen, setAddModalOpen] = useState(false);
 
-  const firstName = profile.fullName.split(" ")[0] || "Mayan";
+  const firstName = profile.fullName.split(" ")[0] || "there";
 
-  const stats = useMemo(() => {
-    const totalReceipts = purchases.length;
-    const currentMonthPrefix = DEMO_REFERENCE_DATE.slice(0, 7);
-    const addedThisMonth = purchases.filter((p) =>
-      p.purchaseDate.startsWith(currentMonthPrefix)
-    ).length;
-    const totalSpend = purchases.reduce((acc, p) => acc + p.amount, 0);
-    const categoriesCount = new Set(purchases.map((p) => p.category)).size;
-    const activeWarranties = purchases.filter((p) => {
-      const s = getWarrantyStatus(p);
-      return s === "active" || s === "expiring_soon";
-    });
-    const protectedValue = activeWarranties.reduce((acc, p) => acc + p.amount, 0);
-    const expiringSoonCount = purchases.filter((p) => getWarrantyStatus(p) === "expiring_soon").length;
+  const stats = useMemo(() => computeDashboardMetrics(purchases), [purchases]);
 
-    return {
-      totalReceipts,
-      addedThisMonth,
-      totalSpend,
-      categoriesCount,
-      activeCount: activeWarranties.length,
-      protectedValue,
-      expiringSoonCount,
-    };
-  }, [purchases]);
-
-  const upcomingDeadlines = useMemo(() => {
-    const items: Array<{
-      id: string;
-      purchaseId: string;
-      productName: string;
-      category: (typeof purchases)[number]["category"];
-      type: "Warranty Expiry" | "Return Window";
-      daysLeft: number;
-      urgent: boolean;
-      badgeText: string;
-    }> = [];
-
-    for (const p of purchases) {
-      const wStatus = getWarrantyStatus(p);
-      if (wStatus === "expiring_soon" || wStatus === "active") {
-        const d = getWarrantyDaysLeft(p);
-        if (d <= 30) {
-          items.push({
-            id: `${p.id}-w`,
-            purchaseId: p.id,
-            productName: p.productName,
-            category: p.category,
-            type: "Warranty Expiry",
-            daysLeft: d,
-            urgent: d <= 7,
-            badgeText: `${d} days left`,
-          });
-        }
-      }
-      const rStatus = getReturnStatus(p);
-      if (rStatus === "open" || rStatus === "closing_soon") {
-        const rd = getReturnDaysLeft(p);
-        items.push({
-          id: `${p.id}-r`,
-          purchaseId: p.id,
-          productName: p.productName,
-          category: p.category,
-          type: "Return Window",
-          daysLeft: rd,
-          urgent: rd <= 2,
-          badgeText: rd === 1 ? "Closes tomorrow" : rd === 0 ? "Closes today" : `${rd} days left`,
-        });
-      }
-    }
-
-    return items.sort((a, b) => a.daysLeft - b.daysLeft).slice(0, 4);
-  }, [purchases]);
+  const upcomingDeadlines = useMemo(
+    () => computeUpcomingDeadlines(purchases),
+    [purchases]
+  );
 
   const chartData = useMemo(() => {
     return buildSpendingSeries(purchases, chartRange);
   }, [purchases, chartRange]);
 
   const peakPoint = useMemo(() => {
-    return chartData.reduce((max, item) => (item.amount > max.amount ? item : max), chartData[0]);
+    if (chartData.length === 0) return undefined;
+    const max = chartData.reduce(
+      (best, item) => (item.amount > best.amount ? item : best),
+      chartData[0]
+    );
+    return max.amount > 0 ? max : undefined;
   }, [chartData]);
 
   const recentPurchases = useMemo(() => {
@@ -377,8 +315,8 @@ export function DashboardPage() {
                 />
                 <Bar dataKey="amount" radius={[6, 6, 0, 0]} maxBarSize={44}>
                   {chartData.map((entry, idx) => {
-                    const isPeak = entry.month === peakPoint.month;
-                    const isLatest = idx === chartData.length - 1;
+                    const isPeak = Boolean(peakPoint && entry.month === peakPoint.month);
+                    const isLatest = idx === chartData.length - 1 && entry.amount > 0;
                     const fill = isLatest
                       ? "#00b571"
                       : isPeak
@@ -393,10 +331,16 @@ export function DashboardPage() {
 
           <div className="mt-4 flex flex-col gap-2 border-t border-[var(--border-divider)] pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-[13px] text-[var(--text-secondary)]">
-              Highest spending period:{" "}
-              <span className="font-medium text-[var(--text-primary)] tabular-nums">
-                {peakPoint.fullMonth} ({formatCurrency(peakPoint.amount, preferences.currency)})
-              </span>
+              {peakPoint ? (
+                <>
+                  Highest spending period:{" "}
+                  <span className="font-medium text-[var(--text-primary)] tabular-nums">
+                    {peakPoint.fullMonth} ({formatCurrency(peakPoint.amount, preferences.currency)})
+                  </span>
+                </>
+              ) : (
+                "No spending recorded in this period yet."
+              )}
             </p>
             <button
               type="button"

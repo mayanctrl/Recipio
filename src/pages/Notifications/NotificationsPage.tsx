@@ -4,10 +4,12 @@ import * as Checkbox from "@radix-ui/react-checkbox";
 import {
   AlertCircle,
   Bell,
+  BellRing,
   CalendarClock,
   CalendarX,
   Check,
   CheckCheck,
+  CheckCircle2,
   MailOpen,
   RotateCcw,
   ScanLine,
@@ -20,8 +22,11 @@ import { Card } from "@/components/common/Card";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useApp } from "@/context/AppContext";
 import { cn } from "@/lib/utils";
+import {
+  browserNotificationProvider,
+  emailNotificationProviderStub,
+} from "@/reminders/notificationProviders";
 import type { NotificationCategory, NotificationItem } from "@/types/recipio";
-import { getReturnStatus, getWarrantyDaysLeft, getWarrantyStatus } from "@/utils/format";
 
 const TABS: Array<{ id: "all" | NotificationCategory; label: string }> = [
   { id: "all", label: "All" },
@@ -33,13 +38,19 @@ const TABS: Array<{ id: "all" | NotificationCategory; label: string }> = [
 export function NotificationsPage() {
   const {
     notifications,
+    reminders,
     purchases,
     unreadCount,
     globalSearch,
     preferences,
+    browserNotificationPermission,
+    enableBrowserNotifications,
+    sendTestBrowserNotification,
     markNotificationRead,
     markAllNotificationsRead,
     deleteNotification,
+    completeReminder,
+    dismissReminder,
     clearReadNotifications,
     updateReminderSchedule,
     setSelectedPurchaseId,
@@ -53,22 +64,15 @@ export function NotificationsPage() {
     setSchedule(preferences.reminderSchedule);
   }, [preferences.reminderSchedule]);
 
-  const expiredCount = useMemo(
-    () => purchases.filter((p) => getWarrantyStatus(p) === "expired").length,
-    [purchases]
+  const overdueRemindersCount = useMemo(
+    () => reminders.filter((r) => r.status === "overdue").length,
+    [reminders]
   );
 
-  const upcomingRemindersCount = useMemo(() => {
-    const warrantyDeadlines = purchases.filter((p) => {
-      const s = getWarrantyStatus(p);
-      return (s === "active" || s === "expiring_soon") && getWarrantyDaysLeft(p) <= 30;
-    }).length;
-    const returnDeadlines = purchases.filter((p) => {
-      const rs = getReturnStatus(p);
-      return rs === "open" || rs === "closing_soon";
-    }).length;
-    return warrantyDeadlines + returnDeadlines;
-  }, [purchases]);
+  const upcomingRemindersCount = useMemo(
+    () => reminders.filter((r) => r.status === "upcoming").length,
+    [reminders]
+  );
 
   const tabCounts = useMemo(() => {
     return {
@@ -207,10 +211,10 @@ export function NotificationsPage() {
         <Card className="flex items-center justify-between p-5">
           <div>
             <p className="text-[12px] font-medium text-[var(--text-secondary)]">
-              Expired Deadlines
+              Overdue Reminders
             </p>
             <p className="mt-1 text-[24px] font-normal tabular-nums text-[var(--text-primary)]">
-              {expiredCount}
+              {overdueRemindersCount}
             </p>
           </div>
           <span className="flex size-10 items-center justify-center rounded-[8px] border border-[var(--border-default)] text-[var(--text-secondary)]">
@@ -260,7 +264,7 @@ export function NotificationsPage() {
                   <div className="flex items-start gap-3.5 min-w-0">
                     {renderIcon(item)}
                     <div className="min-w-0 space-y-1.5">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {!item.read && (
                           <span
                             aria-label="Unread"
@@ -270,6 +274,16 @@ export function NotificationsPage() {
                         <h2 className="text-[15px] font-medium text-[var(--text-primary)]">
                           {item.title}
                         </h2>
+                        {item.reminderStatus === "overdue" && (
+                          <span className="rounded-full bg-[#0b1215] px-2 py-0.5 text-[10px] font-medium text-white dark:bg-[#00b571] dark:text-[#0b1215]">
+                            Overdue
+                          </span>
+                        )}
+                        {item.reminderStatus === "completed" && (
+                          <span className="rounded-full bg-[#d1fae5] px-2 py-0.5 text-[10px] font-medium text-[#1a472a]">
+                            Completed
+                          </span>
+                        )}
                       </div>
                       <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
                         {item.description}
@@ -281,7 +295,21 @@ export function NotificationsPage() {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2 self-end sm:self-start">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 self-end sm:self-start">
+                    {item.isAutoReminder &&
+                      item.reminderId &&
+                      item.reminderStatus !== "completed" && (
+                        <button
+                          type="button"
+                          onClick={() => completeReminder(item.reminderId!)}
+                          title="Mark reminder completed"
+                          className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-default)] px-2.5 py-1.5 text-[12px] font-medium text-[#046307] hover:bg-[#d1fae5]/50 dark:text-[#34d399]"
+                        >
+                          <CheckCircle2 size={13} />
+                          Complete
+                        </button>
+                      )}
+
                     {!item.read && (
                       <button
                         type="button"
@@ -316,8 +344,12 @@ export function NotificationsPage() {
 
                     <button
                       type="button"
-                      aria-label={`Delete notification: ${item.title}`}
-                      onClick={() => deleteNotification(item.id)}
+                      aria-label={`Dismiss notification: ${item.title}`}
+                      onClick={() =>
+                        item.isAutoReminder && item.reminderId
+                          ? dismissReminder(item.reminderId)
+                          : deleteNotification(item.id)
+                      }
                       className="inline-flex size-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30"
                     >
                       <Trash2 size={14} />
@@ -397,6 +429,55 @@ export function NotificationsPage() {
             >
               Save Reminder Preferences
             </Button>
+
+            <div className="space-y-3 border-t border-[var(--border-divider)] pt-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-primary)]">
+                    <BellRing size={14} className="text-[#00b571]" />
+                    Browser Notifications
+                  </p>
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    {browserNotificationProvider.getStatus()}
+                  </p>
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                    browserNotificationPermission === "granted"
+                      ? "bg-[#d1fae5] text-[#1a472a]"
+                      : "bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                  )}
+                >
+                  {browserNotificationPermission}
+                </span>
+              </div>
+
+              {browserNotificationPermission === "granted" ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => void sendTestBrowserNotification()}
+                >
+                  Send Test Browser Alert
+                </Button>
+              ) : browserNotificationPermission === "default" ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => void enableBrowserNotifications()}
+                >
+                  Enable Browser Alerts
+                </Button>
+              ) : null}
+
+              <p className="rounded-[8px] bg-[var(--bg-subtle)] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                <strong>Local mode notice:</strong> Browser alerts fire only while Recipio is open.{" "}
+                Email alerts: {emailNotificationProviderStub.getStatus()}.
+              </p>
+            </div>
           </Card>
         </aside>
       </section>

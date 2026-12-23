@@ -21,12 +21,8 @@ import {
   addMonthsToDate,
   formatCurrency,
   formatDate,
-  getReturnDaysLeft,
-  getReturnStatus,
-  getWarrantyCoverageElapsedPct,
-  getWarrantyDaysLeft,
-  getWarrantyStatus,
 } from "@/utils/format";
+import { evaluateReturnWindow, evaluateWarranty } from "@/warranty/warrantyEngine";
 
 const CATEGORIES: PurchaseCategory[] = [
   "Electronics",
@@ -48,6 +44,7 @@ export function PurchaseDetailDrawer() {
     updatePurchase,
     deletePurchase,
     downloadReceiptFile,
+    getStoredReceiptFile,
   } = useApp();
 
   const purchase = purchases.find((p) => p.id === selectedPurchaseId) ?? null;
@@ -55,6 +52,8 @@ export function PurchaseDetailDrawer() {
   const setEditing = (next: boolean) => setDrawerMode(next ? "edit" : "view");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [storedObjectUrl, setStoredObjectUrl] = useState<string | null>(null);
+  const [storedMimeType, setStoredMimeType] = useState<string | null>(null);
   const [draft, setDraft] = useState<Partial<Purchase>>({});
 
   useEffect(() => {
@@ -64,13 +63,43 @@ export function PurchaseDetailDrawer() {
     }
   }, [purchase]);
 
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    setStoredObjectUrl(null);
+    setStoredMimeType(null);
+
+    if (purchase?.hasStoredFile) {
+      void getStoredReceiptFile(purchase.id).then((rec) => {
+        if (!active || !rec?.blob) return;
+        createdUrl = URL.createObjectURL(rec.blob);
+        setStoredObjectUrl(createdUrl);
+        setStoredMimeType(rec.mimeType);
+      });
+    }
+
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [purchase?.id, purchase?.hasStoredFile, getStoredReceiptFile]);
+
   if (!purchase) return null;
 
-  const wStatus = getWarrantyStatus(purchase);
-  const wDays = getWarrantyDaysLeft(purchase);
-  const wElapsed = getWarrantyCoverageElapsedPct(purchase);
-  const rStatus = getReturnStatus(purchase);
-  const rDays = getReturnDaysLeft(purchase);
+  const warrantyEval = evaluateWarranty(purchase);
+  const returnEval = evaluateReturnWindow(purchase);
+  const wStatus = warrantyEval.status;
+  const wDays = warrantyEval.daysRemaining;
+  const wElapsed = warrantyEval.elapsedPct;
+  const rStatus = returnEval.status;
+  const rDays = returnEval.daysRemaining;
+  const previewSrc =
+    purchase.receiptPreviewDataUrl ||
+    (storedObjectUrl && storedMimeType && storedMimeType.startsWith("image/") ? storedObjectUrl : undefined);
+  const storedPdfUrl =
+    storedObjectUrl && (storedMimeType === "application/pdf" || purchase.receiptFileType === "pdf")
+      ? storedObjectUrl
+      : undefined;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,14 +209,14 @@ export function PurchaseDetailDrawer() {
                       </div>
                     </div>
 
-                    {purchase.receiptPreviewDataUrl && (
+                    {previewSrc && (
                       <button
                         type="button"
                         onClick={() => setPreviewOpen(true)}
                         className="block w-full overflow-hidden rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
                       >
                         <img
-                          src={purchase.receiptPreviewDataUrl}
+                          src={previewSrc}
                           alt={purchase.receiptFileName}
                           className="max-h-40 w-full object-cover object-top"
                         />
@@ -250,7 +279,9 @@ export function PurchaseDetailDrawer() {
                         <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
                           <span>
                             {wStatus === "expired"
-                              ? "0 days left"
+                              ? warrantyEval.daysOverdue === 0
+                                ? "Expired today"
+                                : `Expired ${warrantyEval.daysOverdue} days ago`
                               : `${wDays} days remaining`}
                           </span>
                           <span className="tabular-nums font-medium text-[var(--text-primary)]">
@@ -291,6 +322,41 @@ export function PurchaseDetailDrawer() {
                       <p className="text-[12px] font-medium text-[var(--text-secondary)]">Notes</p>
                       <p className="mt-1 text-[13px] text-[var(--text-primary)]">{purchase.notes}</p>
                     </div>
+                  )}
+
+                  {purchase.lineItems && purchase.lineItems.length > 0 && (
+                    <div className="rounded-[12px] border border-[var(--border-default)] p-4 space-y-2">
+                      <p className="text-[12px] font-medium text-[var(--text-secondary)]">
+                        Extracted Line Items ({purchase.lineItems.length})
+                      </p>
+                      <ul className="divide-y divide-[var(--border-divider)] text-[13px]">
+                        {purchase.lineItems.map((li, idx) => (
+                          <li key={`${li.name}-${idx}`} className="flex items-center justify-between gap-2 py-1.5">
+                            <span className="truncate text-[var(--text-primary)]">
+                              {li.quantity ? `${li.quantity}× ` : ""}
+                              {li.name}
+                            </span>
+                            {li.totalPrice !== null && li.totalPrice !== undefined && (
+                              <span className="shrink-0 font-medium tabular-nums text-[var(--text-secondary)]">
+                                {li.totalPrice.toLocaleString()}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {purchase.rawOcrText && (
+                    <details className="rounded-[12px] border border-[var(--border-default)] p-4">
+                      <summary className="cursor-pointer text-[12px] font-medium text-[var(--text-secondary)]">
+                        Inspect Extracted OCR Text
+                        {purchase.extractionSource ? ` (${purchase.extractionSource})` : ""}
+                      </summary>
+                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-[8px] bg-[var(--bg-subtle)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]">
+                        {purchase.rawOcrText}
+                      </pre>
+                    </details>
                   )}
                 </>
               ) : (
@@ -524,13 +590,13 @@ export function PurchaseDetailDrawer() {
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         title={purchase.receiptFileName}
-        description={`${purchase.vendor} • ${purchase.invoiceNumber}`}
+        description={`${purchase.vendor} • ${purchase.invoiceNumber || "No Invoice #"}`}
         maxWidthClass="max-w-lg"
       >
-        {purchase.receiptPreviewDataUrl ? (
+        {previewSrc ? (
           <div className="flex flex-col items-center gap-4">
             <img
-              src={purchase.receiptPreviewDataUrl}
+              src={previewSrc}
               alt={purchase.receiptFileName}
               className="max-h-[65dvh] w-full rounded-[8px] border border-[var(--border-default)] object-contain"
             />
@@ -538,6 +604,23 @@ export function PurchaseDetailDrawer() {
               <Button variant="primary" size="sm" onClick={() => downloadReceiptFile(purchase)}>
                 <Download size={14} />
                 Download Receipt
+              </Button>
+            </div>
+          </div>
+        ) : storedPdfUrl ? (
+          <div className="flex flex-col gap-4">
+            <iframe
+              src={storedPdfUrl}
+              title={purchase.receiptFileName}
+              className="h-[60dvh] w-full rounded-[8px] border border-[var(--border-default)] bg-white"
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setPreviewOpen(false)}>
+                Close
+              </Button>
+              <Button variant="primary" size="sm" onClick={() => downloadReceiptFile(purchase)}>
+                <Download size={14} />
+                Download PDF
               </Button>
             </div>
           </div>

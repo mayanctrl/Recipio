@@ -8,13 +8,15 @@ import { Button } from "@/components/common/Button";
 import { Modal } from "@/components/common/Modal";
 import { useApp } from "@/context/AppContext";
 import { formatFileSize, getFileExtensionType, readFileAsDataUrl } from "@/services/ocrService";
-import type { PurchaseCategory } from "@/types/recipio";
-import { addMonthsToDate, DEMO_REFERENCE_DATE } from "@/utils/format";
+import type { PurchaseCategory, ReceiptFileType } from "@/types/recipio";
+import { getTodayISODate } from "@/utils/dateUtils";
+import { validateReceiptFile } from "@/utils/validation";
+import { calculateWarrantyExpiry } from "@/warranty/warrantyEngine";
 
 const purchaseSchema = z.object({
   productName: z.string().min(2, "Product name must be at least 2 characters"),
   vendor: z.string().min(2, "Vendor name is required"),
-  invoiceNumber: z.string().min(2, "Invoice number is required"),
+  invoiceNumber: z.string().optional(),
   purchaseDate: z.string().min(4, "Purchase date is required"),
   amount: z.coerce.number().positive("Amount must be greater than zero"),
   category: z.enum(["Electronics", "Appliances", "Furniture", "Accessories", "Software", "Others"]),
@@ -38,18 +40,19 @@ const CATEGORIES: PurchaseCategory[] = [
 ];
 
 function makeDefaultValues(): PurchaseFormValues {
+  const today = getTodayISODate();
   return {
     productName: "",
     vendor: "",
-    invoiceNumber: `INV-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-    purchaseDate: DEMO_REFERENCE_DATE,
+    invoiceNumber: "",
+    purchaseDate: today,
     amount: 0,
     category: "Electronics",
-    warrantyDurationMonths: 12,
+    warrantyDurationMonths: 0,
     warrantyProvider: "",
-    warrantyStartDate: DEMO_REFERENCE_DATE,
-    warrantyExpiryDate: addMonthsToDate(DEMO_REFERENCE_DATE, 12),
-    returnDeadline: "2026-12-21",
+    warrantyStartDate: "",
+    warrantyExpiryDate: "",
+    returnDeadline: "",
     notes: "",
   };
 }
@@ -63,8 +66,9 @@ export function AddPurchaseModal({ open, onOpenChange }: AddPurchaseModalProps) 
   const { addPurchase } = useApp();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [attachedFile, setAttachedFile] = useState<{
+    file: File;
     name: string;
-    type: "pdf" | "jpg" | "png";
+    type: ReceiptFileType;
     size: string;
     previewDataUrl?: string;
   } | null>(null);
@@ -92,8 +96,11 @@ export function AddPurchaseModal({ open, onOpenChange }: AddPurchaseModalProps) 
   const warrantyStart = watch("warrantyStartDate");
 
   useEffect(() => {
-    if (warrantyStart && warrantyMonths > 0) {
-      setValue("warrantyExpiryDate", addMonthsToDate(warrantyStart, Number(warrantyMonths)));
+    if (warrantyStart && Number(warrantyMonths) > 0) {
+      setValue(
+        "warrantyExpiryDate",
+        calculateWarrantyExpiry({ startDate: warrantyStart, durationMonths: Number(warrantyMonths) })
+      );
     } else if (Number(warrantyMonths) === 0) {
       setValue("warrantyExpiryDate", "");
     }
@@ -102,9 +109,15 @@ export function AddPurchaseModal({ open, onOpenChange }: AddPurchaseModalProps) 
   const handleAttachFile = async (files: FileList | null) => {
     if (!files || !files[0]) return;
     const file = files[0];
-    const type = getFileExtensionType(file.name);
+    const validation = await validateReceiptFile(file);
+    if (!validation.valid) {
+      toast.error("Invalid receipt file", { description: validation.errorMessage });
+      return;
+    }
+    const type = validation.fileType ?? getFileExtensionType(file.name);
     const previewDataUrl = type !== "pdf" ? await readFileAsDataUrl(file) : undefined;
     setAttachedFile({
+      file,
       name: file.name,
       type,
       size: formatFileSize(file.size),
@@ -113,26 +126,41 @@ export function AddPurchaseModal({ open, onOpenChange }: AddPurchaseModalProps) 
   };
 
   const onSubmit = (values: PurchaseFormValues) => {
-    addPurchase({
-      productName: values.productName,
-      vendor: values.vendor,
-      invoiceNumber: values.invoiceNumber,
-      purchaseDate: values.purchaseDate,
-      amount: values.amount,
-      category: values.category,
-      warrantyDurationMonths: values.warrantyDurationMonths,
-      warrantyProvider: values.warrantyProvider?.trim() || undefined,
-      warrantyStartDate: values.warrantyDurationMonths > 0 ? values.warrantyStartDate || values.purchaseDate : "",
-      warrantyExpiryDate: values.warrantyDurationMonths > 0 ? values.warrantyExpiryDate || "" : "",
-      returnDeadline: values.returnDeadline || "",
-      receiptFileName:
-        attachedFile?.name ?? `${values.vendor.replace(/\s+/g, "_")}_${values.invoiceNumber}.pdf`,
-      receiptFileType: attachedFile?.type ?? "pdf",
-      receiptFileSize: attachedFile?.size ?? "480 KB",
-      receiptPreviewDataUrl: attachedFile?.previewDataUrl,
-      ocrExtracted: false,
-      notes: values.notes?.trim() || undefined,
-    });
+    const months = Number(values.warrantyDurationMonths) || 0;
+    const wStart = months > 0 ? values.warrantyStartDate || "" : "";
+    const wExpiry =
+      months > 0
+        ? values.warrantyExpiryDate ||
+          calculateWarrantyExpiry({ startDate: wStart, durationMonths: months })
+        : values.warrantyExpiryDate || "";
+
+    addPurchase(
+      {
+        productName: values.productName.trim(),
+        vendor: values.vendor.trim(),
+        invoiceNumber: values.invoiceNumber?.trim() || "",
+        purchaseDate: values.purchaseDate,
+        amount: values.amount,
+        currency: "INR",
+        originalAmount: values.amount,
+        category: values.category,
+        warrantyDurationMonths: months,
+        warrantyProvider: values.warrantyProvider?.trim() || undefined,
+        warrantyStartDate: wStart,
+        warrantyExpiryDate: wExpiry,
+        returnDeadline: values.returnDeadline || "",
+        receiptFileName:
+          attachedFile?.name ??
+          `${values.vendor.trim().replace(/\s+/g, "_") || "receipt"}_${values.purchaseDate}.txt`,
+        receiptFileType: attachedFile?.type ?? "pdf",
+        receiptFileSize: attachedFile?.size ?? "—",
+        receiptPreviewDataUrl: attachedFile?.previewDataUrl,
+        ocrExtracted: false,
+        extractionSource: "manual",
+        notes: values.notes?.trim() || undefined,
+      },
+      attachedFile?.file
+    );
     toast.success("Purchase saved", {
       description: `${values.productName} added to your Receipt Vault.`,
     });
@@ -311,7 +339,7 @@ export function AddPurchaseModal({ open, onOpenChange }: AddPurchaseModalProps) 
             <input
               ref={fileRef}
               type="file"
-              accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+              accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
               className="hidden"
               onChange={(e) => void handleAttachFile(e.target.files)}
             />

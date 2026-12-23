@@ -15,23 +15,14 @@ import {
 import { Card } from "@/components/common/Card";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useApp } from "@/context/AppContext";
+import { computeAnalyticsSummary } from "@/services/analyticsService";
 import {
   buildSpendingSeries,
   filterPurchasesByRange,
   formatCurrency,
-  getWarrantyStatus,
 } from "@/utils/format";
 
 type RangeFilter = "7d" | "30d" | "6m" | "1y" | "custom";
-
-const CATEGORY_COLORS: Record<string, string> = {
-  Electronics: "#1a472a",
-  Appliances: "#00b571",
-  Furniture: "#228b22",
-  Accessories: "#36454f",
-  Software: "#046307",
-  Others: "#c0c0c0",
-};
 
 export function AnalyticsPage() {
   const { purchases, preferences, setSelectedPurchaseId } = useApp();
@@ -46,97 +37,21 @@ export function AnalyticsPage() {
     [purchases, range, customStart, customEnd]
   );
 
-  const summary = useMemo(() => {
-    const totalSpending = filteredPurchases.reduce((sum, p) => sum + p.amount, 0);
-    const totalPurchases = filteredPurchases.length;
-    const avgPurchase = totalPurchases > 0 ? Math.round(totalSpending / totalPurchases) : 0;
-    const protectedSpending = filteredPurchases
-      .filter((p) => {
-        const s = getWarrantyStatus(p);
-        return s === "active" || s === "expiring_soon";
-      })
-      .reduce((sum, p) => sum + p.amount, 0);
-    const protectedPct =
-      totalSpending > 0 ? ((protectedSpending / totalSpending) * 100).toFixed(1) : "0.0";
-
-    const mostExpensive =
-      filteredPurchases.length > 0
-        ? filteredPurchases.reduce(
-            (max, p) => (p.amount > max.amount ? p : max),
-            filteredPurchases[0]
-          )
-        : undefined;
-
-    const catCounts = new Map<string, number>();
-    const catTotals = new Map<string, number>();
-    const vendorTotals = new Map<string, { amount: number; count: number }>();
-
-    for (const p of filteredPurchases) {
-      catCounts.set(p.category, (catCounts.get(p.category) ?? 0) + 1);
-      catTotals.set(p.category, (catTotals.get(p.category) ?? 0) + p.amount);
-      const prevVendor = vendorTotals.get(p.vendor) ?? { amount: 0, count: 0 };
-      vendorTotals.set(p.vendor, {
-        amount: prevVendor.amount + p.amount,
-        count: prevVendor.count + 1,
-      });
-    }
-
-    let topCat = "—";
-    let topCatCount = 0;
-    for (const [cat, count] of catCounts.entries()) {
-      if (count > topCatCount) {
-        topCat = cat;
-        topCatCount = count;
-      }
-    }
-
-    const withoutWarrantyCount = purchases.filter((p) => p.warrantyDurationMonths === 0).length;
-    const expiredCount = purchases.filter((p) => getWarrantyStatus(p) === "expired").length;
-
-    const categoryDistribution = Array.from(catTotals.entries())
-      .map(([name, value]) => ({
-        name,
-        value,
-        pct: totalSpending > 0 ? Math.round((value / totalSpending) * 100) : 0,
-        color: CATEGORY_COLORS[name] ?? "#c0c0c0",
-      }))
-      .sort((a, b) => b.value - a.value);
-
-    const topVendors = Array.from(vendorTotals.entries())
-      .map(([vendor, data]) => ({
-        vendor,
-        amount: data.amount,
-        count: data.count,
-        pct: totalSpending > 0 ? Math.round((data.amount / totalSpending) * 100) : 0,
-      }))
-      .sort((a, b) => b.amount - a.amount)
-      .slice(0, 5);
-
-    return {
-      totalSpending,
-      totalPurchases,
-      avgPurchase,
-      protectedSpending,
-      protectedPct,
-      mostExpensive,
-      topCat,
-      topCatCount,
-      withoutWarrantyCount,
-      expiredCount,
-      categoryDistribution,
-      topVendors,
-    };
-  }, [filteredPurchases, purchases]);
+  const summary = useMemo(
+    () => computeAnalyticsSummary(filteredPurchases, purchases),
+    [filteredPurchases, purchases]
+  );
 
   const barSeries = useMemo(
     () => buildSpendingSeries(purchases, range, customStart, customEnd),
     [purchases, range, customStart, customEnd]
   );
 
-  const peakBar = useMemo(
-    () => barSeries.reduce((m, r) => (r.amount > m.amount ? r : m), barSeries[0]),
-    [barSeries]
-  );
+  const peakBar = useMemo(() => {
+    if (barSeries.length === 0) return undefined;
+    const max = barSeries.reduce((m, r) => (r.amount > m.amount ? r : m), barSeries[0]);
+    return max.amount > 0 ? max : undefined;
+  }, [barSeries]);
 
   const rangeLabel =
     range === "7d"
@@ -297,8 +212,8 @@ export function AnalyticsPage() {
                   />
                   <Bar dataKey="amount" radius={[6, 6, 0, 0]} maxBarSize={42}>
                     {barSeries.map((entry, idx) => {
-                      const isPeak = entry.month === peakBar.month && entry.amount > 0;
-                      const isLatest = idx === barSeries.length - 1;
+                      const isPeak = Boolean(peakBar && entry.month === peakBar.month);
+                      const isLatest = idx === barSeries.length - 1 && entry.amount > 0;
                       return (
                         <Cell
                           key={entry.month}
