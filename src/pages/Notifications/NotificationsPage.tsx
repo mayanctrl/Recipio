@@ -20,6 +20,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/common/Button";
 import { Card } from "@/components/common/Card";
 import { EmptyState } from "@/components/common/EmptyState";
+import { Modal } from "@/components/common/Modal";
 import { useApp } from "@/context/AppContext";
 import { cn } from "@/lib/utils";
 import {
@@ -51,6 +52,7 @@ export function NotificationsPage() {
     deleteNotification,
     completeReminder,
     dismissReminder,
+    createReminder,
     clearReadNotifications,
     updateReminderSchedule,
     setSelectedPurchaseId,
@@ -59,6 +61,12 @@ export function NotificationsPage() {
 
   const [activeTab, setActiveTab] = useState<"all" | NotificationCategory>("all");
   const [schedule, setSchedule] = useState(preferences.reminderSchedule);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newReceiptId, setNewReceiptId] = useState("");
+  const [newDate, setNewDate] = useState("");
+  const [newType, setNewType] = useState<"warranty" | "returns" | "custom">("warranty");
+  const [newDesc, setNewDesc] = useState("");
 
   useEffect(() => {
     setSchedule(preferences.reminderSchedule);
@@ -158,10 +166,21 @@ export function NotificationsPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            variant="primary"
+            size="sm"
+            disabled={purchases.length === 0}
+            onClick={() => {
+              setNewReceiptId(purchases[0]?.id ?? "");
+              setCreateOpen(true);
+            }}
+          >
+            New Reminder
+          </Button>
+          <Button
             variant="ghost"
             size="sm"
             disabled={readCount === 0}
-            onClick={clearReadNotifications}
+            onClick={() => void clearReadNotifications()}
           >
             <Trash2 size={15} />
             Clear Read
@@ -481,6 +500,113 @@ export function NotificationsPage() {
           </Card>
         </aside>
       </section>
+
+      <Modal
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        title="Create Reminder"
+        description="Save a custom warranty or return reminder to Supabase."
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newTitle.trim() || !newReceiptId || !newDate) {
+              toast.error("Please fill in title, receipt, and date");
+              return;
+            }
+            void createReminder({
+              receiptId: newReceiptId,
+              title: newTitle,
+              description: newDesc,
+              reminderType: newType,
+              scheduledAt: newDate,
+            }).then(() => {
+              setCreateOpen(false);
+              setNewTitle("");
+              setNewDesc("");
+            });
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]">
+              Linked Receipt
+            </label>
+            <select
+              value={newReceiptId}
+              onChange={(e) => setNewReceiptId(e.target.value)}
+              className="h-[38px] w-full rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3 text-[14px]"
+            >
+              {purchases.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.productName} ({p.vendor})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]">
+              Reminder Title
+            </label>
+            <input
+              type="text"
+              required
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="e.g. Check MacBook warranty before expiry"
+              className="h-[38px] w-full rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3.5 text-[14px]"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]">
+                Type
+              </label>
+              <select
+                value={newType}
+                onChange={(e) => setNewType(e.target.value as "warranty" | "returns" | "custom")}
+                className="h-[38px] w-full rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3 text-[14px]"
+              >
+                <option value="warranty">Warranty</option>
+                <option value="returns">Returns</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]">
+                Reminder Date
+              </label>
+              <input
+                type="date"
+                required
+                value={newDate}
+                onChange={(e) => setNewDate(e.target.value)}
+                className="h-[38px] w-full rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3.5 text-[14px]"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]">
+              Notes (optional)
+            </label>
+            <textarea
+              rows={2}
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              className="w-full rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3.5 py-2 text-[14px]"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
+              Save Reminder
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

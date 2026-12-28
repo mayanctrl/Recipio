@@ -66,6 +66,7 @@ export function ReceiptVaultPage() {
       ? (initialWarranty as WarrantyStatus)
       : "ALL"
   );
+  const [paymentFilter, setPaymentFilter] = useState<string>("ALL");
   const [sortBy, setSortBy] = useState<SortKey>("newest");
   const [showFilterRow, setShowFilterRow] = useState(true);
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -81,12 +82,21 @@ export function ReceiptVaultPage() {
     }
   }, [searchParams, setSearchParams]);
 
+  const paymentMethods = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of purchases) {
+      if (p.paymentMethod?.trim()) set.add(p.paymentMethod.trim());
+    }
+    return Array.from(set).sort();
+  }, [purchases]);
+
   const filtered = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
     const list = purchases.filter((p) => {
       if (categoryFilter !== "ALL" && p.category !== categoryFilter) return false;
       const wStatus = getWarrantyStatus(p);
       if (statusFilter !== "ALL" && wStatus !== statusFilter) return false;
+      if (paymentFilter !== "ALL" && (p.paymentMethod ?? "") !== paymentFilter) return false;
       if (q) {
         const hit =
           p.productName.toLowerCase().includes(q) ||
@@ -104,10 +114,13 @@ export function ReceiptVaultPage() {
       if (sortBy === "amount_desc") return b.amount - a.amount;
       return a.amount - b.amount;
     });
-  }, [purchases, globalSearch, categoryFilter, statusFilter, sortBy]);
+  }, [purchases, globalSearch, categoryFilter, statusFilter, paymentFilter, sortBy]);
 
   const activeFilterCount =
-    (categoryFilter !== "ALL" ? 1 : 0) + (statusFilter !== "ALL" ? 1 : 0) + (globalSearch ? 1 : 0);
+    (categoryFilter !== "ALL" ? 1 : 0) +
+    (statusFilter !== "ALL" ? 1 : 0) +
+    (paymentFilter !== "ALL" ? 1 : 0) +
+    (globalSearch ? 1 : 0);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allFilteredSelected =
@@ -263,12 +276,29 @@ export function ReceiptVaultPage() {
                 <option value="none">No Warranty</option>
               </select>
 
+              {paymentMethods.length > 0 && (
+                <select
+                  aria-label="Filter by payment method"
+                  value={paymentFilter}
+                  onChange={(e) => setPaymentFilter(e.target.value)}
+                  className="h-[34px] rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-primary)]"
+                >
+                  <option value="ALL">All Payment Methods</option>
+                  {paymentMethods.map((pm) => (
+                    <option key={pm} value={pm}>
+                      {pm}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {activeFilterCount > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     setCategoryFilter("ALL");
                     setStatusFilter("ALL");
+                    setPaymentFilter("ALL");
                     setGlobalSearch("");
                   }}
                   className="text-[12px] font-medium text-[#046307] hover:underline dark:text-[#34d399]"

@@ -49,6 +49,7 @@ const scannerSchema = z.object({
   amount: z.string().min(1, "Purchase amount is required"),
   currency: z.enum(["INR", "USD", "EUR", "GBP"]),
   category: z.enum(["Electronics", "Appliances", "Furniture", "Accessories", "Software", "Others"]),
+  paymentMethod: z.string().optional(),
   warrantyDuration: z.string().optional(),
   warrantyProvider: z.string().optional(),
   warrantyStartDate: z.string().optional(),
@@ -86,6 +87,7 @@ function emptyFormValues(includeToday = false): ScannerFormValues {
     amount: "",
     currency: "INR",
     category: "Electronics",
+    paymentMethod: "",
     warrantyDuration: "",
     warrantyProvider: "",
     warrantyStartDate: "",
@@ -104,6 +106,7 @@ function ocrResultToFormValues(result: OCRResult): ScannerFormValues {
     amount: result.fields.amount,
     currency: result.fields.currency,
     category: result.fields.category,
+    paymentMethod: "",
     warrantyDuration:
       result.fields.warrantyDurationMonths > 0
         ? `${result.fields.warrantyDurationMonths} Months`
@@ -229,6 +232,7 @@ export function SmartScannerPage() {
   const [page, setPage] = useState(1);
   const [showTextInspector, setShowTextInspector] = useState(false);
   const [textViewTab, setTextViewTab] = useState<"cleaned" | "raw">("cleaned");
+  const [saving, setSaving] = useState(false);
 
   const ocrResult = queue[activeIndex] ?? null;
 
@@ -403,7 +407,7 @@ export function SmartScannerPage() {
     toast.info("Manual entry mode enabled");
   };
 
-  const onSubmit = (values: ScannerFormValues) => {
+  const onSubmit = async (values: ScannerFormValues) => {
     const parsedOriginalAmount = parseUserAmount(values.amount);
     if (!parsedOriginalAmount || parsedOriginalAmount <= 0) {
       toast.error("Enter a valid positive purchase amount");
@@ -419,51 +423,72 @@ export function SmartScannerPage() {
           calculateWarrantyExpiry({ startDate: wStart, durationMonths: months })
         : values.warrantyExpiryDate || "";
 
-    addPurchase(
-      {
-        productName: values.productName.trim(),
-        vendor: values.vendor.trim(),
-        invoiceNumber: values.invoiceNumber?.trim() || "",
-        purchaseDate: values.purchaseDate,
-        amount: baseInrAmount,
-        currency: values.currency,
-        originalAmount: parsedOriginalAmount,
-        category: values.category,
-        warrantyDurationMonths: months,
-        warrantyProvider: values.warrantyProvider?.trim() || undefined,
-        warrantyStartDate: wStart,
-        warrantyExpiryDate: wExpiry,
-        returnPeriodDays: ocrState !== "manual" ? ocrResult?.fields.returnPeriodDays ?? null : null,
-        returnDeadline: values.returnDeadline || "",
-        receiptFileName:
-          ocrState === "manual"
-            ? `${values.vendor.trim().replace(/\s+/g, "_") || "manual"}_${values.purchaseDate}.txt`
-            : ocrResult?.fileName ?? "receipt",
-        receiptFileType: ocrState === "manual" ? "pdf" : ocrResult?.fileType ?? "jpg",
-        receiptFileSize: ocrState === "manual" ? "—" : ocrResult?.fileSize ?? "—",
-        receiptPreviewDataUrl: ocrState === "manual" ? undefined : ocrResult?.previewDataUrl,
-        lineItems: ocrState !== "manual" ? ocrResult?.extracted.items : undefined,
-        rawOcrText: ocrState !== "manual" ? ocrResult?.rawText : undefined,
-        ocrExtracted: ocrState !== "manual",
-        extractionSource:
-          ocrState === "manual" ? "manual" : ocrResult?.extractionSource ?? "ocr",
-        notes: values.notes?.trim() || undefined,
-      },
-      ocrState !== "manual" ? ocrResult?.sourceFile : undefined
-    );
+    setSaving(true);
+    try {
+      await addPurchase(
+        {
+          productName: values.productName.trim(),
+          vendor: values.vendor.trim(),
+          invoiceNumber: values.invoiceNumber?.trim() || "",
+          purchaseDate: values.purchaseDate,
+          amount: baseInrAmount,
+          currency: values.currency,
+          originalAmount: parsedOriginalAmount,
+          category: values.category,
+          paymentMethod: values.paymentMethod?.trim() || undefined,
+          subtotal: ocrState !== "manual" ? ocrResult?.extracted.subtotalAmount ?? null : null,
+          taxAmount: ocrState !== "manual" ? ocrResult?.extracted.taxAmount ?? null : null,
+          discountAmount: ocrState !== "manual" ? ocrResult?.extracted.discountAmount ?? null : null,
+          ocrData:
+            ocrState !== "manual" && ocrResult
+              ? {
+                  confidence: ocrResult.extracted.confidence,
+                  overallConfidence: ocrResult.overallConfidence,
+                  extractionSource: ocrResult.extractionSource,
+                  preprocessMode: ocrResult.preprocessModeUsed,
+                }
+              : null,
+          warrantyDurationMonths: months,
+          warrantyProvider: values.warrantyProvider?.trim() || undefined,
+          warrantyStartDate: wStart,
+          warrantyExpiryDate: wExpiry,
+          returnPeriodDays: ocrState !== "manual" ? ocrResult?.fields.returnPeriodDays ?? null : null,
+          returnDeadline: values.returnDeadline || "",
+          receiptFileName:
+            ocrState === "manual"
+              ? `${values.vendor.trim().replace(/\s+/g, "_") || "manual"}_${values.purchaseDate}.txt`
+              : ocrResult?.fileName ?? "receipt",
+          receiptFileType: ocrState === "manual" ? "pdf" : ocrResult?.fileType ?? "jpg",
+          receiptFileSize: ocrState === "manual" ? "—" : ocrResult?.fileSize ?? "—",
+          receiptPreviewDataUrl: ocrState === "manual" ? undefined : ocrResult?.previewDataUrl,
+          lineItems: ocrState !== "manual" ? ocrResult?.extracted.items : undefined,
+          rawOcrText: ocrState !== "manual" ? ocrResult?.rawText : undefined,
+          ocrExtracted: ocrState !== "manual",
+          extractionSource:
+            ocrState === "manual" ? "manual" : ocrResult?.extractionSource ?? "ocr",
+          notes: values.notes?.trim() || undefined,
+        },
+        ocrState !== "manual" ? ocrResult?.sourceFile : undefined
+      );
 
-    toast.success("Purchase saved to Receipt Vault", {
-      description: `${values.productName} is now saved locally in IndexedDB.`,
-    });
+      toast.success("Purchase saved to Receipt Vault", {
+        description: `${values.productName} is now synced to Supabase.`,
+      });
 
-    if (ocrState !== "manual" && queue.length > 1) {
-      const remaining = queue.filter((_, idx) => idx !== activeIndex);
-      setQueue(remaining);
-      selectQueueItem(0, remaining);
-      return;
+      if (ocrState !== "manual" && queue.length > 1) {
+        const remaining = queue.filter((_, idx) => idx !== activeIndex);
+        setQueue(remaining);
+        selectQueueItem(0, remaining);
+        return;
+      }
+
+      navigate("/vault");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save receipt to Supabase.";
+      toast.error("Save failed", { description: msg });
+    } finally {
+      setSaving(false);
     }
-
-    navigate("/vault");
   };
 
   const activePagePreview =
@@ -1125,8 +1150,10 @@ export function SmartScannerPage() {
               <Button variant="ghost" size="md" onClick={() => navigate("/vault")}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" size="md">
-                {ocrState !== "manual" && queue.length > 1
+              <Button type="submit" variant="primary" size="md" disabled={saving}>
+                {saving
+                  ? "Saving..."
+                  : ocrState !== "manual" && queue.length > 1
                   ? `Save & Next (${queue.length - 1} left)`
                   : "Save Purchase"}
               </Button>

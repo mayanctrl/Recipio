@@ -4,7 +4,6 @@ import * as Switch from "@radix-ui/react-switch";
 import { toast } from "sonner";
 import { Button } from "@/components/common/Button";
 import { Card } from "@/components/common/Card";
-import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Modal } from "@/components/common/Modal";
 import { useApp } from "@/context/AppContext";
 import { cn } from "@/lib/utils";
@@ -25,31 +24,28 @@ export function SettingsPage() {
     preferences,
     updatePreferences,
     setTheme,
+    categories,
+    createCategory,
+    deleteCategory,
     storageAdapterName,
     browserNotificationPermission,
     enableBrowserNotifications,
     exportPurchasesCsv,
     exportVaultBackup,
-    importVaultBackup,
     downloadAllReceipts,
-    clearAllLocalData,
-    restoreDemoData,
+    updateUserPassword,
     signOut,
-    deleteAccountReset,
   } = useApp();
   const navigate = useNavigate();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
-  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeNav, setActiveNav] = useState<(typeof SETTINGS_SECTIONS)[number]["id"]>("profile");
   const [fullName, setFullName] = useState(profile.fullName);
   const [email, setEmail] = useState(profile.email);
   const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl);
 
+  const [newCategoryName, setNewCategoryName] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [clearDialogOpen, setClearDialogOpen] = useState(false);
-  const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
   const [pwdCurrent, setPwdCurrent] = useState("");
   const [pwdNew, setPwdNew] = useState("");
   const [pwdConfirm, setPwdConfirm] = useState("");
@@ -84,19 +80,7 @@ export function SettingsPage() {
     return () => observer.disconnect();
   }, []);
 
-  const handleBackupImport = (files: FileList | null) => {
-    if (!files || !files[0]) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        importVaultBackup(reader.result);
-      }
-    };
-    reader.readAsText(files[0]);
-    if (backupInputRef.current) backupInputRef.current.value = "";
-  };
-
-  const initials = (fullName || "MS")
+  const initials = (fullName || "U")
     .split(" ")
     .map((s) => s[0])
     .join("")
@@ -115,22 +99,29 @@ export function SettingsPage() {
     reader.onload = () => {
       if (typeof reader.result === "string") {
         setAvatarUrl(reader.result);
-        updateProfile({ fullName, email, avatarUrl: reader.result });
+        void updateProfile({ fullName, email, avatarUrl: reader.result }).catch((err) => {
+          toast.error("Avatar upload failed", { description: err.message });
+        });
       }
     };
     reader.readAsDataURL(files[0]);
   };
 
-  const handleProfileSave = (e: React.FormEvent) => {
+  const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !email.trim()) {
       toast.error("Name and email are required");
       return;
     }
-    updateProfile({ fullName: fullName.trim(), email: email.trim(), avatarUrl });
+    try {
+      await updateProfile({ fullName: fullName.trim(), email: email.trim(), avatarUrl });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save profile.";
+      toast.error("Profile update failed", { description: msg });
+    }
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pwdNew.length < 8) {
       toast.error("New password must be at least 8 characters");
@@ -140,13 +131,28 @@ export function SettingsPage() {
       toast.error("New passwords do not match");
       return;
     }
-    setPwdCurrent("");
-    setPwdNew("");
-    setPwdConfirm("");
-    setPasswordModalOpen(false);
-    toast.success("Password updated", {
-      description: "Demo security update applied locally.",
-    });
+    try {
+      await updateUserPassword(pwdNew);
+      setPwdCurrent("");
+      setPwdNew("");
+      setPwdConfirm("");
+      setPasswordModalOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not update password.";
+      toast.error("Password update failed", { description: msg });
+    }
+  };
+
+  const handleAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCategoryName.trim()) return;
+    try {
+      await createCategory(newCategoryName.trim());
+      setNewCategoryName("");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not create category.";
+      toast.error("Category creation failed", { description: msg });
+    }
   };
 
   const themeChoices: Array<{ id: ThemeMode; title: string; subtitle: string }> = [
@@ -486,14 +492,6 @@ export function SettingsPage() {
               Active storage adapter: <span className="font-medium text-[var(--text-primary)]">{storageAdapterName}</span>
             </p>
 
-            <input
-              ref={backupInputRef}
-              type="file"
-              accept="application/json,.json"
-              className="hidden"
-              onChange={(e) => handleBackupImport(e.target.files)}
-            />
-
             <div className="flex flex-wrap items-center gap-3">
               <Button variant="secondary" size="sm" onClick={() => exportPurchasesCsv()}>
                 Export Purchase Data (CSV)
@@ -504,22 +502,48 @@ export function SettingsPage() {
               <Button variant="secondary" size="sm" onClick={exportVaultBackup}>
                 Export JSON Backup
               </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => backupInputRef.current?.click()}
-              >
-                Import JSON Backup
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => setClearDialogOpen(true)}>
-                Clear All Receipts
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => setRestoreDialogOpen(true)}>
-                Restore Demo Data
-              </Button>
               <Button variant="secondary" size="sm" onClick={() => setPasswordModalOpen(true)}>
                 Change Password
               </Button>
+            </div>
+
+            {/* Custom Categories */}
+            <div className="space-y-3 border-t border-[var(--border-divider)] pt-4">
+              <p className="text-[14px] font-medium text-[var(--text-primary)]">
+                Categories ({categories.length})
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {categories.map((cat) => (
+                  <span
+                    key={cat.id}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1 text-[12px] font-medium text-[var(--text-primary)]"
+                  >
+                    {cat.name}
+                    {!cat.isDefault && (
+                      <button
+                        type="button"
+                        aria-label={`Delete category ${cat.name}`}
+                        onClick={() => void deleteCategory(cat.id)}
+                        className="ml-0.5 text-[var(--text-muted)] hover:text-red-600"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <form onSubmit={(e) => void handleAddCategory(e)} className="flex max-w-sm gap-2">
+                <input
+                  type="text"
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  placeholder="Add custom category..."
+                  className="h-9 flex-1 rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)]"
+                />
+                <Button type="submit" variant="secondary" size="sm">
+                  Add
+                </Button>
+              </form>
             </div>
 
             <div
@@ -530,14 +554,10 @@ export function SettingsPage() {
                 variant="secondary"
                 size="sm"
                 onClick={() => {
-                  signOut();
-                  navigate("/signin");
+                  void signOut().then(() => navigate("/signin"));
                 }}
               >
                 Sign Out
-              </Button>
-              <Button variant="obsidian" size="sm" onClick={() => setDeleteDialogOpen(true)}>
-                Delete Account
               </Button>
             </div>
           </Card>
@@ -549,17 +569,16 @@ export function SettingsPage() {
         open={passwordModalOpen}
         onOpenChange={setPasswordModalOpen}
         title="Change Password"
-        description="Update your Recipio vault password (frontend demo mode)."
+        description="Update your Supabase Auth password."
         maxWidthClass="max-w-md"
       >
-        <form onSubmit={handlePasswordSubmit} className="space-y-4">
+        <form onSubmit={(e) => void handlePasswordSubmit(e)} className="space-y-4">
           <div>
             <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-primary)]">
-              Current Password
+              Current Password (optional)
             </label>
             <input
               type="password"
-              required
               value={pwdCurrent}
               onChange={(e) => setPwdCurrent(e.target.value)}
               className="h-[38px] w-full rounded-[8px] border border-[var(--border-input)] bg-[var(--bg-surface)] px-3.5 text-[14px]"
@@ -601,38 +620,6 @@ export function SettingsPage() {
           </div>
         </form>
       </Modal>
-
-      <ConfirmDialog
-        open={clearDialogOpen}
-        onOpenChange={setClearDialogOpen}
-        title="Clear all stored receipts?"
-        description="This permanently removes all receipts, saved receipt files, reminders, and notifications from your local IndexedDB store so you can test empty states."
-        confirmLabel="Clear All"
-        destructive
-        onConfirm={clearAllLocalData}
-      />
-
-      <ConfirmDialog
-        open={restoreDialogOpen}
-        onOpenChange={setRestoreDialogOpen}
-        title="Restore default demo data?"
-        description="This will replace your current local purchases, notifications, and settings with the original Recipio demo dataset while keeping you signed in."
-        confirmLabel="Restore Demo Data"
-        onConfirm={restoreDemoData}
-      />
-
-      <ConfirmDialog
-        open={deleteDialogOpen}
-        onOpenChange={setDeleteDialogOpen}
-        title="Reset & delete demo account?"
-        description="This will clear your local browser changes, restore default demo data, and sign you out."
-        confirmLabel="Delete Account"
-        destructive
-        onConfirm={() => {
-          deleteAccountReset();
-          navigate("/signin");
-        }}
-      />
     </div>
   );
 }

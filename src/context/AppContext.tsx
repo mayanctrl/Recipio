@@ -1,27 +1,24 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
 import { toast } from "sonner";
-import {
-  INITIAL_NOTIFICATIONS,
-  INITIAL_PREFERENCES,
-  INITIAL_PURCHASES,
-  INITIAL_USER_PROFILE,
-} from "@/data/mockData";
 import {
   browserNotificationProvider,
   getBrowserNotificationPermission,
   requestBrowserNotificationPermission,
 } from "@/reminders/notificationProviders";
-import {
-  mergeRemindersIntoNotifications,
-  setReminderStatus,
-  syncReminders,
-} from "@/reminders/reminderEngine";
-import type { StoredReceiptFile, VaultBackupPayload } from "@/services/dataAdapter";
-import { storageService } from "@/services/storageService";
+import { mergeRemindersIntoNotifications, syncReminders } from "@/reminders/reminderEngine";
+import { authService } from "@/services/supabase/authService";
+import { categoryService } from "@/services/supabase/categoryService";
+import { notificationService } from "@/services/supabase/notificationService";
+import { receiptService } from "@/services/supabase/receiptService";
+import { reminderService, type CreateReminderInput } from "@/services/supabase/reminderService";
+import { settingsService } from "@/services/supabase/settingsService";
+import { storageBucketService } from "@/services/supabase/storageBucketService";
 import type {
   AppPreferences,
   AuthState,
   BrowserPermissionState,
+  CategoryRecord,
   NotificationItem,
   Purchase,
   ReminderRecord,
@@ -29,11 +26,44 @@ import type {
   ThemeMode,
   UserProfile,
 } from "@/types/recipio";
-import { formatLocalTimestamp, getTodayISODate } from "@/utils/dateUtils";
+import { getTodayISODate } from "@/utils/dateUtils";
 import { formatCurrency, formatDate, getReturnStatus, getWarrantyStatus } from "@/utils/format";
 
+const DEFAULT_PREFERENCES: AppPreferences = {
+  theme: "light",
+  dateFormat: "DD MMM YYYY",
+  currency: "INR",
+  notifications: {
+    emailNotifications: true,
+    warrantyReminders: true,
+    returnAlerts: true,
+    browserNotifications: false,
+  },
+  reminderSchedule: {
+    days30: true,
+    days7: true,
+    days3: true,
+    days1: true,
+    customDate: "",
+  },
+};
+
+const THEME_CACHE_KEY = "recipio_ui_theme";
+
+function readCachedTheme(): ThemeMode {
+  try {
+    const val = localStorage.getItem(THEME_CACHE_KEY);
+    if (val === "dark" || val === "light" || val === "system") return val;
+  } catch {
+    // ignore
+  }
+  return "light";
+}
+
 interface AppContextValue {
+  userId: string | null;
   purchases: Purchase[];
+  categories: CategoryRecord[];
   notifications: NotificationItem[];
   reminders: ReminderRecord[];
   profile: UserProfile;
@@ -48,29 +78,43 @@ interface AppContextValue {
   setGlobalSearch: (value: string) => void;
   resolvedTheme: "light" | "dark";
   setTheme: (theme: ThemeMode) => void;
-  updateProfile: (profile: UserProfile) => void;
+  updateProfile: (profile: UserProfile) => Promise<void>;
   updatePreferences: (updater: (prev: AppPreferences) => AppPreferences) => void;
-  updateReminderSchedule: (schedule: ReminderSchedule) => void;
-  addPurchase: (purchase: Omit<Purchase, "id" | "createdAt">, sourceFile?: File) => Purchase;
-  updatePurchase: (id: string, patch: Partial<Purchase>) => void;
-  deletePurchase: (id: string) => void;
-  deletePurchasesBulk: (ids: string[]) => void;
-  getStoredReceiptFile: (purchaseId: string) => Promise<StoredReceiptFile | null>;
-  markNotificationRead: (id: string) => void;
-  markAllNotificationsRead: () => void;
-  deleteNotification: (id: string) => void;
-  clearReadNotifications: () => void;
-  completeReminder: (reminderId: string) => void;
-  dismissReminder: (reminderId: string) => void;
-  signIn: (email: string, keepSignedIn?: boolean) => void;
-  signOut: () => void;
-  deleteAccountReset: () => void;
-  clearAllLocalData: () => void;
-  restoreDemoData: () => void;
+  updateReminderSchedule: (schedule: ReminderSchedule) => Promise<void>;
+  createCategory: (name: string) => Promise<CategoryRecord | null>;
+  deleteCategory: (categoryId: string) => Promise<void>;
+  addPurchase: (
+    purchase: Omit<Purchase, "id" | "createdAt">,
+    sourceFile?: File
+  ) => Promise<Purchase>;
+  updatePurchase: (id: string, patch: Partial<Purchase>) => Promise<void>;
+  deletePurchase: (id: string) => Promise<void>;
+  deletePurchasesBulk: (ids: string[]) => Promise<void>;
+  getSignedReceiptUrl: (objectPath: string) => Promise<string | null>;
+  createReminder: (input: CreateReminderInput) => Promise<void>;
+  updateReminder: (
+    reminderId: string,
+    patch: { title?: string; description?: string; scheduledAt?: string }
+  ) => Promise<void>;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  deleteNotification: (id: string) => Promise<void>;
+  clearReadNotifications: () => Promise<void>;
+  completeReminder: (reminderId: string) => Promise<void>;
+  dismissReminder: (reminderId: string) => Promise<void>;
+  signInWithPassword: (email: string, password: string) => Promise<void>;
+  signUpWithPassword: (
+    email: string,
+    password: string,
+    fullName: string
+  ) => Promise<{ needsEmailConfirmation: boolean }>;
+  signInWithGoogle: () => Promise<void>;
+  signOut: () => Promise<void>;
+  updateUserPassword: (newPassword: string) => Promise<void>;
+  refreshData: () => Promise<void>;
   exportPurchasesCsv: (subset?: Purchase[]) => void;
   exportVaultBackup: () => void;
-  importVaultBackup: (jsonText: string) => boolean;
-  downloadReceiptFile: (purchase: Purchase) => void;
+  downloadReceiptFile: (purchase: Purchase) => Promise<void>;
   downloadAllReceipts: () => void;
   unreadCount: number;
   selectedPurchaseId: string | null;
@@ -82,30 +126,17 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function normalizePreferences(raw: AppPreferences | null): AppPreferences {
-  if (!raw) return INITIAL_PREFERENCES;
-  return {
-    ...INITIAL_PREFERENCES,
-    ...raw,
-    notifications: {
-      ...INITIAL_PREFERENCES.notifications,
-      ...raw.notifications,
-      browserNotifications: raw.notifications?.browserNotifications ?? false,
-    },
-    reminderSchedule: {
-      ...INITIAL_PREFERENCES.reminderSchedule,
-      ...raw.reminderSchedule,
-    },
-  };
-}
-
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [session, setSession] = useState<Session | null>(null);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [reminders, setReminders] = useState<ReminderRecord[]>([]);
-  const [profile, setProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
-  const [preferences, setPreferences] = useState<AppPreferences>(INITIAL_PREFERENCES);
-  const [auth, setAuth] = useState<AuthState>({ isAuthenticated: true, keepSignedIn: true });
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [dbNotifications, setDbNotifications] = useState<NotificationItem[]>([]);
+  const [dbReminders, setDbReminders] = useState<ReminderRecord[]>([]);
+  const [profile, setProfile] = useState<UserProfile>({ fullName: "", email: "" });
+  const [preferences, setPreferences] = useState<AppPreferences>(() => ({
+    ...DEFAULT_PREFERENCES,
+    theme: readCachedTheme(),
+  }));
   const [isHydrating, setIsHydrating] = useState(true);
   const [browserNotificationPermission, setBrowserNotificationPermission] =
     useState<BrowserPermissionState>(() => getBrowserNotificationPermission());
@@ -117,171 +148,112 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)").matches : false
   );
 
-  // Guard so persistence effects only write AFTER initial IndexedDB hydration finishes
-  const hydratedRef = useRef(false);
-  const remindersRef = useRef<ReminderRecord[]>([]);
-  remindersRef.current = reminders;
+  const activeUserIdRef = useRef<string | null>(null);
+  const userId = session?.user?.id ?? null;
 
-  // Hydrate all state from IndexedDB on mount
-  useEffect(() => {
-    let cancelled = false;
+  const loadUserWorkspace = useCallback(async (activeSession: Session) => {
+    const uid = activeSession.user.id;
+    const email = activeSession.user.email ?? "";
+    activeUserIdRef.current = uid;
 
-    const hydrate = async () => {
-      try {
-        const { isInitialized } = await storageService.init();
+    const [loadedProfile, loadedPrefs, loadedCategories] = await Promise.all([
+      settingsService.getProfile(uid, email),
+      settingsService.getSettings(uid),
+      categoryService.ensureDefaultCategories(uid),
+    ]);
 
-        if (!isInitialized) {
-          // Seed initial demo dataset once so fresh installs are immediately explorable.
-          // After initialization, deleting or clearing data persists as genuine empty state.
-          const seedPrefs = normalizePreferences(INITIAL_PREFERENCES);
-          const synced = syncReminders(INITIAL_PURCHASES, [], seedPrefs, getTodayISODate());
-          const mergedNotifs = mergeRemindersIntoNotifications(
-            INITIAL_NOTIFICATIONS,
-            synced.reminders
-          );
+    const loadedPurchases = await receiptService.listPurchases(uid, loadedCategories);
+    const [loadedReminders, loadedNotifications] = await Promise.all([
+      reminderService.listReminders(uid, loadedPurchases),
+      notificationService.listNotifications(uid),
+    ]);
 
-          await Promise.all([
-            storageService.savePurchases(INITIAL_PURCHASES),
-            storageService.saveReminders(synced.reminders),
-            storageService.saveNotifications(mergedNotifs),
-            storageService.saveProfile(INITIAL_USER_PROFILE),
-            storageService.savePreferences(seedPrefs),
-            storageService.saveAuth({ isAuthenticated: true, keepSignedIn: true }),
-            storageService.markInitialized(),
-          ]);
+    if (activeUserIdRef.current !== uid) return;
 
-          if (cancelled) return;
-          setPurchases(INITIAL_PURCHASES);
-          setReminders(synced.reminders);
-          setNotifications(mergedNotifs);
-          setProfile(INITIAL_USER_PROFILE);
-          setPreferences(seedPrefs);
-          setAuth({ isAuthenticated: true, keepSignedIn: true });
-        } else {
-          const [storedPurchases, storedNotifs, storedReminders, storedProfile, storedPrefs, storedAuth] =
-            await Promise.all([
-              storageService.listPurchases(),
-              storageService.listNotifications(),
-              storageService.listReminders(),
-              storageService.getProfile(),
-              storageService.getPreferences(),
-              storageService.getAuth(),
-            ]);
-
-          const nextPrefs = normalizePreferences(storedPrefs);
-          const synced = syncReminders(
-            storedPurchases,
-            storedReminders,
-            nextPrefs,
-            getTodayISODate()
-          );
-          const mergedNotifs = mergeRemindersIntoNotifications(storedNotifs, synced.reminders);
-
-          if (cancelled) return;
-          setPurchases(storedPurchases);
-          setReminders(synced.reminders);
-          setNotifications(mergedNotifs);
-          setProfile(storedProfile ?? INITIAL_USER_PROFILE);
-          setPreferences(nextPrefs);
-          setAuth(storedAuth ?? { isAuthenticated: true, keepSignedIn: true });
-        }
-      } catch (err) {
-        console.error("Failed to hydrate local IndexedDB storage:", err);
-        if (!cancelled) {
-          toast.error("Local storage warning", {
-            description: "Using temporary in-memory storage for this session.",
-          });
-        }
-      } finally {
-        if (!cancelled) {
-          hydratedRef.current = true;
-          setIsHydrating(false);
-        }
-      }
-    };
-
-    void hydrate();
-    return () => {
-      cancelled = true;
-    };
+    setProfile(loadedProfile);
+    setPreferences(loadedPrefs);
+    setCategories(loadedCategories);
+    setPurchases(loadedPurchases);
+    setDbReminders(loadedReminders);
+    setDbNotifications(loadedNotifications);
   }, []);
 
-  // Re-sync deterministic reminders whenever purchases or reminder settings change
+  const clearInMemoryWorkspace = useCallback(() => {
+    activeUserIdRef.current = null;
+    setPurchases([]);
+    setCategories([]);
+    setDbNotifications([]);
+    setDbReminders([]);
+    setProfile({ fullName: "", email: "" });
+    setSelectedPurchaseIdState(null);
+  }, []);
+
   useEffect(() => {
-    if (!hydratedRef.current) return;
+    let mounted = true;
 
-    const synced = syncReminders(purchases, remindersRef.current, preferences, getTodayISODate());
-
-    // Prevent unnecessary state churn if nothing materially changed
-    const prevKey = remindersRef.current
-      .map((r) => `${r.id}:${r.status}:${r.daysRemaining}:${r.browserNotifiedAt ?? ""}`)
-      .join("|");
-    const nextKey = synced.reminders
-      .map((r) => `${r.id}:${r.status}:${r.daysRemaining}:${r.browserNotifiedAt ?? ""}`)
-      .join("|");
-
-    if (prevKey !== nextKey) {
-      setReminders(synced.reminders);
-      setNotifications((prev) => mergeRemindersIntoNotifications(prev, synced.reminders));
-
-      // Fire native Browser Notifications only for newly generated urgent reminders
-      if (
-        preferences.notifications.browserNotifications &&
-        browserNotificationProvider.isAvailable() &&
-        synced.newlyCreated.length > 0
-      ) {
-        const toNotify = synced.newlyCreated.filter(
-          (r) => !r.browserNotifiedAt && r.status === "upcoming" && r.urgent
-        );
-        if (toNotify.length > 0) {
-          void (async () => {
-            const notifiedIds = new Set<string>();
-            for (const rem of toNotify) {
-              const res = await browserNotificationProvider.send(rem);
-              if (res.delivered) notifiedIds.add(rem.id);
-            }
-            if (notifiedIds.size > 0) {
-              const ts = new Date().toISOString();
-              setReminders((curr) =>
-                curr.map((r) => (notifiedIds.has(r.id) ? { ...r, browserNotifiedAt: ts } : r))
-              );
-            }
-          })();
+    const initAuth = async () => {
+      try {
+        const currentSession = await authService.getSession();
+        if (!mounted) return;
+        setSession(currentSession);
+        if (currentSession) {
+          await loadUserWorkspace(currentSession);
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not restore Supabase session.";
+        toast.error("Authentication error", { description: msg });
+      } finally {
+        if (mounted) setIsHydrating(false);
+      }
+    };
+
+    void initAuth();
+
+    const { data: subscription } = authService.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      if (nextSession) {
+        void loadUserWorkspace(nextSession).catch((err) => {
+          const msg = err instanceof Error ? err.message : "Failed to load user workspace.";
+          toast.error("Database load error", { description: msg });
+        });
+      } else {
+        clearInMemoryWorkspace();
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.subscription.unsubscribe();
+    };
+  }, [loadUserWorkspace, clearInMemoryWorkspace]);
+
+  const refreshData = useCallback(async () => {
+    if (!session) return;
+    await loadUserWorkspace(session);
+  }, [session, loadUserWorkspace]);
+
+  // Combine persisted Supabase reminders + dynamic deadline reminders for display
+  const reminders = useMemo(() => {
+    const computed = syncReminders(purchases, dbReminders, preferences, getTodayISODate());
+    // Merge persisted DB reminders (avoiding duplicates by purchaseId+dueDate)
+    const byKey = new Map<string, ReminderRecord>();
+    for (const r of dbReminders) {
+      byKey.set(r.dedupeKey ?? r.id, r);
+    }
+    for (const r of computed.reminders) {
+      const k = `${r.category}:${r.purchaseId}:${r.dueDate}`;
+      if (!byKey.has(k) && !byKey.has(r.id)) {
+        byKey.set(r.id, r);
       }
     }
-  }, [purchases, preferences.notifications, preferences.reminderSchedule]);
+    return Array.from(byKey.values());
+  }, [purchases, dbReminders, preferences]);
 
-  // Persist slices to IndexedDB cleanly after hydration
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    void storageService.savePurchases(purchases);
-  }, [purchases]);
-
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    void storageService.saveNotifications(notifications);
-  }, [notifications]);
-
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    void storageService.saveReminders(reminders);
-  }, [reminders]);
-
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    void storageService.saveProfile(profile);
-  }, [profile]);
-
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    void storageService.savePreferences(preferences);
-  }, [preferences]);
-
-  useEffect(() => {
-    if (!hydratedRef.current) return;
-    void storageService.saveAuth(auth);
-  }, [auth]);
+  const notifications = useMemo(
+    () => mergeRemindersIntoNotifications(dbNotifications, reminders),
+    [dbNotifications, reminders]
+  );
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -300,13 +272,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else {
       root.classList.remove("dark");
     }
-  }, [resolvedTheme]);
+    try {
+      localStorage.setItem(THEME_CACHE_KEY, preferences.theme);
+    } catch {
+      // ignore
+    }
+  }, [resolvedTheme, preferences.theme]);
 
   const setSelectedPurchaseId = (id: string | null) => {
     setSelectedPurchaseIdState(id);
-    if (id === null) {
-      setDrawerMode("view");
-    }
+    if (id === null) setDrawerMode("view");
   };
 
   const openPurchaseDrawer = (id: string, mode: "view" | "edit" = "view") => {
@@ -318,10 +293,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const result = await requestBrowserNotificationPermission();
     setBrowserNotificationPermission(result);
     if (result === "granted") {
-      setPreferences((prev) => ({
-        ...prev,
-        notifications: { ...prev.notifications, browserNotifications: true },
-      }));
+      const next: AppPreferences = {
+        ...preferences,
+        notifications: { ...preferences.notifications, browserNotifications: true },
+      };
+      setPreferences(next);
+      if (userId) {
+        void settingsService.saveSettings(userId, next).catch((e) => {
+          toast.error("Failed to save setting", { description: e.message });
+        });
+      }
       toast.success("Browser notifications enabled", {
         description: "Alerts will appear while Recipio is open in your browser.",
       });
@@ -330,12 +311,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         description: "Allow notifications for this site in your browser settings.",
       });
     } else if (result === "unsupported") {
-      toast.info("Browser notifications unsupported", {
-        description: "Your browser does not support the Web Notifications API.",
-      });
+      toast.info("Browser notifications unsupported");
     }
     return result;
-  }, []);
+  }, [preferences, userId]);
 
   const sendTestBrowserNotification = useCallback(async () => {
     const perm = getBrowserNotificationPermission();
@@ -369,231 +348,266 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setTheme = (theme: ThemeMode) => {
-    setPreferences((prev) => ({ ...prev, theme }));
+    const next = { ...preferences, theme };
+    setPreferences(next);
+    if (userId) {
+      void settingsService.saveSettings(userId, next).catch((err) => {
+        toast.error("Could not persist theme", { description: err.message });
+      });
+    }
   };
 
-  const updateProfile = (next: UserProfile) => {
+  const updateProfile = async (next: UserProfile) => {
+    if (!userId) return;
+    await settingsService.updateProfile(userId, next);
     setProfile(next);
-    toast.success("Profile updated", { description: "Your account details have been saved locally." });
+    toast.success("Profile updated", { description: "Saved to Supabase." });
   };
 
   const updatePreferences = (updater: (prev: AppPreferences) => AppPreferences) => {
-    setPreferences((prev) => updater(prev));
-  };
-
-  const updateReminderSchedule = (schedule: ReminderSchedule) => {
-    setPreferences((prev) => ({ ...prev, reminderSchedule: schedule }));
-    toast.success("Reminder preferences saved", {
-      description: "Reminders have been regenerated from your updated intervals.",
+    setPreferences((prev) => {
+      const next = updater(prev);
+      if (userId) {
+        void settingsService.saveSettings(userId, next).catch((err) => {
+          toast.error("Failed to save preferences", { description: err.message });
+        });
+      }
+      return next;
     });
   };
 
-  const addPurchase = (
-    input: Omit<Purchase, "id" | "createdAt">,
-    sourceFile?: File
-  ): Purchase => {
-    const id = `pur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const nowIso = new Date().toISOString();
-    const created: Purchase = {
-      ...input,
-      id,
-      hasStoredFile: Boolean(sourceFile),
-      receiptMimeType: sourceFile?.type || input.receiptMimeType,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    if (sourceFile) {
-      void storageService
-        .saveReceiptFile({
-          purchaseId: id,
-          fileName: sourceFile.name,
-          mimeType: sourceFile.type || "application/octet-stream",
-          size: sourceFile.size,
-          blob: sourceFile,
-          savedAt: nowIso,
-        })
-        .catch(() => {
-          toast.error("Receipt file attachment could not be persisted locally.");
-        });
+  const updateReminderSchedule = async (schedule: ReminderSchedule) => {
+    const next = { ...preferences, reminderSchedule: schedule };
+    setPreferences(next);
+    if (userId) {
+      await settingsService.saveSettings(userId, next);
     }
+    toast.success("Reminder preferences saved", {
+      description: "Custom expiry alert rules synced to Supabase.",
+    });
+  };
 
-    setPurchases((prev) => [created, ...prev]);
-
-    const newNotif: NotificationItem = {
-      id: `notif-${Date.now()}`,
-      title: "New receipt saved to Receipt Vault",
-      description: `${created.productName} (${formatCurrency(
-        created.amount,
-        preferences.currency
-      )}) from ${created.vendor} has been added.`,
-      timestamp: formatLocalTimestamp(),
-      category: "system",
-      read: false,
-      relatedPurchaseId: created.id,
-      relatedProductName: created.productName,
-      actionType: "view",
-    };
-    setNotifications((prev) => [newNotif, ...prev]);
+  const createCategory = async (name: string): Promise<CategoryRecord | null> => {
+    if (!userId) return null;
+    const created = await categoryService.createCategory(userId, name);
+    setCategories((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+    toast.success(`Category "${created.name}" created`);
     return created;
   };
 
-  const updatePurchase = (id: string, patch: Partial<Purchase>) => {
-    setPurchases((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, ...patch, updatedAt: new Date().toISOString() } : item
-      )
-    );
-    toast.success("Purchase updated", { description: "Changes saved to IndexedDB vault." });
+  const deleteCategory = async (categoryId: string) => {
+    await categoryService.deleteCategory(categoryId);
+    setCategories((prev) => prev.filter((c) => c.id !== categoryId));
+    toast.success("Category deleted");
   };
 
-  const deletePurchase = (id: string) => {
+  const addPurchase = async (
+    input: Omit<Purchase, "id" | "createdAt">,
+    sourceFile?: File
+  ): Promise<Purchase> => {
+    if (!userId) throw new Error("You must be signed in to save a receipt.");
+    const created = await receiptService.createPurchase(userId, {
+      purchase: input,
+      categories,
+      sourceFile,
+    });
+    setPurchases((prev) => [created, ...prev]);
+
+    // Persist an in-app notification in `notifications`
+    try {
+      const notif = await notificationService.createNotification(userId, {
+        title: "New receipt saved to Receipt Vault",
+        message: `${created.productName} (${formatCurrency(
+          created.originalAmount ?? created.amount,
+          created.currency ?? preferences.currency
+        )}) from ${created.vendor} has been added.`,
+        notificationType: "system",
+      });
+      setDbNotifications((prev) => [notif, ...prev]);
+    } catch {
+      // Non-fatal if notification insert fails
+    }
+
+    return created;
+  };
+
+  const updatePurchase = async (id: string, patch: Partial<Purchase>) => {
+    if (!userId) return;
+    const existing = purchases.find((p) => p.id === id);
+    if (!existing) return;
+
+    await receiptService.updatePurchase(userId, existing, patch, categories);
+    // Refresh from Supabase so linked warrantyId/returnPolicyId/category stay exact
+    const updatedList = await receiptService.listPurchases(userId, categories);
+    setPurchases(updatedList);
+    toast.success("Purchase updated", { description: "Changes synced to Supabase." });
+  };
+
+  const deletePurchase = async (id: string) => {
+    if (!userId) return;
     const target = purchases.find((p) => p.id === id);
+    if (!target) return;
+
+    await receiptService.deletePurchases(userId, [target]);
     setPurchases((prev) => prev.filter((item) => item.id !== id));
-    void storageService.deleteReceiptFile(id);
     if (selectedPurchaseId === id) setSelectedPurchaseId(null);
     toast.success("Receipt removed", {
-      description: target ? `${target.productName} deleted from Receipt Vault.` : undefined,
+      description: `${target.productName} deleted from Receipt Vault.`,
     });
   };
 
-  const deletePurchasesBulk = (ids: string[]) => {
-    if (ids.length === 0) return;
+  const deletePurchasesBulk = async (ids: string[]) => {
+    if (!userId || ids.length === 0) return;
     const idSet = new Set(ids);
+    const targets = purchases.filter((p) => idSet.has(p.id));
+    await receiptService.deletePurchases(userId, targets);
     setPurchases((prev) => prev.filter((item) => !idSet.has(item.id)));
-    ids.forEach((id) => void storageService.deleteReceiptFile(id));
     if (selectedPurchaseId && idSet.has(selectedPurchaseId)) {
       setSelectedPurchaseId(null);
     }
-    toast.success(`${ids.length} receipt${ids.length === 1 ? "" : "s"} removed`, {
-      description: "Selected records were deleted from Receipt Vault.",
-    });
+    toast.success(`${ids.length} receipt${ids.length === 1 ? "" : "s"} removed`);
   };
 
-  const getStoredReceiptFile = useCallback(async (purchaseId: string) => {
-    return storageService.getReceiptFile(purchaseId);
+  const getSignedReceiptUrl = useCallback(async (objectPath: string): Promise<string | null> => {
+    if (!objectPath) return null;
+    try {
+      return await storageBucketService.createSignedReceiptUrl(objectPath, 3600);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not load receipt file.";
+      toast.error("File access error", { description: msg });
+      return null;
+    }
   }, []);
 
-  const markNotificationRead = (id: string) => {
-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+  const createReminder = async (input: CreateReminderInput) => {
+    if (!userId) return;
+    const created = await reminderService.createReminder(userId, input, purchases);
+    setDbReminders((prev) => [...prev, created]);
+    toast.success("Reminder created");
   };
 
-  const markAllNotificationsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    toast.success("All caught up", { description: "All notifications marked as read." });
+  const updateReminder = async (
+    reminderId: string,
+    patch: { title?: string; description?: string; scheduledAt?: string }
+  ) => {
+    if (!userId) return;
+    await reminderService.updateReminder(userId, reminderId, patch);
+    const reloaded = await reminderService.listReminders(userId, purchases);
+    setDbReminders(reloaded);
+    toast.success("Reminder updated");
   };
 
-  const completeReminder = (reminderId: string) => {
-    const nextReminders = setReminderStatus(reminders, reminderId, "completed");
-    setReminders(nextReminders);
-    setNotifications((prev) => mergeRemindersIntoNotifications(prev, nextReminders));
+  const completeReminder = async (reminderId: string) => {
+    if (!userId) return;
+    const isPersistedUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(reminderId);
+    if (isPersistedUuid) {
+      await reminderService.markReminderCompleted(userId, reminderId);
+      setDbReminders((prev) =>
+        prev.map((r) => (r.id === reminderId ? { ...r, status: "completed" } : r))
+      );
+    } else {
+      // Materialize computed reminder in `reminders` table as completed
+      const target = reminders.find((r) => r.id === reminderId);
+      if (target) {
+        const created = await reminderService.createReminder(
+          userId,
+          {
+            receiptId: target.purchaseId,
+            warrantyId: target.warrantyId,
+            returnPolicyId: target.returnPolicyId,
+            title: target.title,
+            description: target.description,
+            reminderType: target.category,
+            scheduledAt: target.dueDate,
+          },
+          purchases
+        );
+        await reminderService.markReminderCompleted(userId, created.id);
+        setDbReminders((prev) => [...prev, { ...created, status: "completed" }]);
+      }
+    }
     toast.success("Reminder marked completed");
   };
 
-  const dismissReminder = (reminderId: string) => {
-    const nextReminders = setReminderStatus(reminders, reminderId, "dismissed");
-    setReminders(nextReminders);
-    setNotifications((prev) => mergeRemindersIntoNotifications(prev, nextReminders));
+  const dismissReminder = async (reminderId: string) => {
+    if (!userId) return;
+    const isPersistedUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(reminderId);
+    if (isPersistedUuid) {
+      await reminderService.deleteReminder(userId, reminderId);
+      setDbReminders((prev) => prev.filter((r) => r.id !== reminderId));
+    }
     toast.success("Reminder dismissed");
   };
 
-  const deleteNotification = (id: string) => {
+  const markNotificationRead = async (id: string) => {
+    if (!userId) return;
+    const isPersistedUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id);
+    if (isPersistedUuid) {
+      await notificationService.markRead(userId, id);
+      setDbNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+    }
+  };
+
+  const markAllNotificationsRead = async () => {
+    if (!userId) return;
+    await notificationService.markAllRead(userId);
+    setDbNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    toast.success("All notifications marked as read");
+  };
+
+  const deleteNotification = async (id: string) => {
+    if (!userId) return;
     const target = notifications.find((n) => n.id === id);
     if (target?.isAutoReminder && target.reminderId) {
-      dismissReminder(target.reminderId);
+      await dismissReminder(target.reminderId);
       return;
     }
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    const isPersistedUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id);
+    if (isPersistedUuid) {
+      await notificationService.deleteNotification(userId, id);
+      setDbNotifications((prev) => prev.filter((n) => n.id !== id));
+    }
     toast.success("Notification dismissed");
   };
 
-  const clearReadNotifications = () => {
-    const readSystem = notifications.filter((n) => n.read && !n.isAutoReminder);
-    const readAutoReminderIds = new Set(
-      notifications.filter((n) => n.read && n.isAutoReminder && n.reminderId).map((n) => n.reminderId!)
-    );
-    const total = readSystem.length + readAutoReminderIds.size;
-    if (total === 0) return;
-
-    const nextReminders = reminders.map((r) =>
-      readAutoReminderIds.has(r.id)
-        ? { ...r, status: "dismissed" as const, dismissedAt: new Date().toISOString() }
-        : r
-    );
-    setReminders(nextReminders);
-    setNotifications((prev) => {
-      const remainingManual = prev.filter((n) => !n.isAutoReminder && !n.read);
-      return mergeRemindersIntoNotifications(remainingManual, nextReminders);
-    });
-    toast.success(`Cleared ${total} read notification${total === 1 ? "" : "s"}`);
+  const clearReadNotifications = async () => {
+    if (!userId) return;
+    await notificationService.clearRead(userId);
+    setDbNotifications((prev) => prev.filter((n) => !n.read));
+    toast.success("Cleared read notifications");
   };
 
-  const signIn = (email: string, keepSignedIn = true) => {
-    setProfile((prev) => ({ ...prev, email: email || prev.email }));
-    setAuth({ isAuthenticated: true, keepSignedIn });
+  const signInWithPassword = async (email: string, password: string) => {
+    const newSession = await authService.signIn(email, password);
+    setSession(newSession);
+    await loadUserWorkspace(newSession);
     toast.success("Welcome back to Recipio");
   };
 
-  const signOut = () => {
-    setAuth({ isAuthenticated: false, keepSignedIn: false });
+  const signUpWithPassword = async (email: string, password: string, fullName: string) => {
+    const res = await authService.signUp(email, password, fullName);
+    if (res.session) {
+      setSession(res.session);
+      await loadUserWorkspace(res.session);
+      toast.success("Account created — welcome to Recipio!");
+    }
+    return { needsEmailConfirmation: res.needsEmailConfirmation };
+  };
+
+  const signInWithGoogle = async () => {
+    await authService.signInWithGoogle();
+  };
+
+  const signOut = async () => {
+    await authService.signOut();
+    setSession(null);
+    clearInMemoryWorkspace();
     toast.info("Signed out of Recipio");
   };
 
-  const clearAllLocalData = () => {
-    void (async () => {
-      await storageService.clearAllData();
-      await storageService.saveProfile(profile);
-      await storageService.savePreferences(preferences);
-      await storageService.saveAuth({ isAuthenticated: true, keepSignedIn: auth.keepSignedIn });
-      await storageService.markInitialized();
-      setPurchases([]);
-      setReminders([]);
-      setNotifications([]);
-      setSelectedPurchaseId(null);
-      toast.success("All local receipts cleared", {
-        description: "Dashboard, Vault, and Analytics are now showing empty states.",
-      });
-    })();
-  };
-
-  const deleteAccountReset = () => {
-    void (async () => {
-      await storageService.clearAllData();
-      setPurchases([]);
-      setReminders([]);
-      setNotifications([]);
-      setProfile(INITIAL_USER_PROFILE);
-      setPreferences(INITIAL_PREFERENCES);
-      setAuth({ isAuthenticated: false, keepSignedIn: false });
-      toast.success("Local account data cleared");
-    })();
-  };
-
-  const restoreDemoData = () => {
-    void (async () => {
-      const seedPrefs = normalizePreferences(INITIAL_PREFERENCES);
-      const synced = syncReminders(INITIAL_PURCHASES, [], seedPrefs, getTodayISODate());
-      const mergedNotifs = mergeRemindersIntoNotifications(INITIAL_NOTIFICATIONS, synced.reminders);
-      await storageService.clearAllData();
-      await Promise.all([
-        storageService.savePurchases(INITIAL_PURCHASES),
-        storageService.saveReminders(synced.reminders),
-        storageService.saveNotifications(mergedNotifs),
-        storageService.saveProfile(INITIAL_USER_PROFILE),
-        storageService.savePreferences(seedPrefs),
-        storageService.saveAuth({ isAuthenticated: true, keepSignedIn: true }),
-        storageService.markInitialized(),
-      ]);
-      setPurchases(INITIAL_PURCHASES);
-      setReminders(synced.reminders);
-      setNotifications(mergedNotifs);
-      setProfile(INITIAL_USER_PROFILE);
-      setPreferences(seedPrefs);
-      setAuth({ isAuthenticated: true, keepSignedIn: true });
-      toast.success("Demo data restored", {
-        description: "Sample purchases and computed reminders are back.",
-      });
-    })();
+  const updateUserPassword = async (newPassword: string) => {
+    await authService.updatePassword(newPassword);
+    toast.success("Password updated");
   };
 
   const exportPurchasesCsv = (subset?: Purchase[]) => {
@@ -603,9 +617,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       "Vendor",
       "Invoice Number",
       "Purchase Date",
-      "Amount (Base INR)",
-      "Original Currency",
-      "Original Amount",
+      "Amount",
+      "Currency",
+      "Payment Method",
       "Category",
       "Warranty Provider",
       "Warranty Duration (Months)",
@@ -620,9 +634,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       `"${p.vendor.replace(/"/g, '""')}"`,
       `"${p.invoiceNumber.replace(/"/g, '""')}"`,
       p.purchaseDate,
-      String(p.amount),
-      p.currency ?? "INR",
       String(p.originalAmount ?? p.amount),
+      p.currency ?? "INR",
+      `"${(p.paymentMethod ?? "").replace(/"/g, '""')}"`,
       p.category,
       `"${(p.warrantyProvider ?? "").replace(/"/g, '""')}"`,
       String(p.warrantyDurationMonths),
@@ -644,13 +658,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const exportVaultBackup = () => {
-    const payload: VaultBackupPayload = {
+    const payload = {
       exportedAt: new Date().toISOString(),
-      version: 2,
+      version: 3,
       profile,
       preferences,
       purchases,
-      notifications,
       reminders,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -661,92 +674,67 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     a.click();
     URL.revokeObjectURL(url);
     toast.success("Vault backup exported", {
-      description: `${purchases.length} purchases and ${reminders.length} reminders saved as JSON.`,
+      description: `${purchases.length} purchases exported as JSON.`,
     });
   };
 
-  const importVaultBackup = (jsonText: string): boolean => {
-    try {
-      const parsed = JSON.parse(jsonText) as Partial<VaultBackupPayload>;
-      if (!parsed || !Array.isArray(parsed.purchases)) {
-        toast.error("Invalid backup file", {
-          description: "The selected JSON file does not contain valid Recipio purchases.",
-        });
-        return false;
+  const downloadReceiptFile = async (purchase: Purchase) => {
+    if (purchase.receiptImagePath) {
+      try {
+        const blob = await storageBucketService.downloadReceiptBlob(purchase.receiptImagePath);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = purchase.receiptFileName || "receipt";
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.success("Receipt downloaded", { description: purchase.receiptFileName });
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not download stored receipt.";
+        toast.error("Storage download failed", { description: msg });
+        return;
       }
-      setPurchases(parsed.purchases);
-      if (Array.isArray(parsed.reminders)) setReminders(parsed.reminders);
-      if (Array.isArray(parsed.notifications)) setNotifications(parsed.notifications);
-      if (parsed.profile?.fullName && parsed.profile?.email) setProfile(parsed.profile);
-      if (parsed.preferences?.theme) setPreferences(normalizePreferences(parsed.preferences));
-      toast.success("Vault backup imported", {
-        description: `Loaded ${parsed.purchases.length} purchase records into IndexedDB.`,
-      });
-      return true;
-    } catch {
-      toast.error("Could not parse backup file");
-      return false;
     }
-  };
 
-  const downloadReceiptFile = (purchase: Purchase) => {
-    void (async () => {
-      // Download the real stored image/PDF Blob if persisted in IndexedDB
-      if (purchase.hasStoredFile) {
-        const stored = await storageService.getReceiptFile(purchase.id);
-        if (stored?.blob) {
-          const url = URL.createObjectURL(stored.blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = stored.fileName || purchase.receiptFileName;
-          a.click();
-          URL.revokeObjectURL(url);
-          toast.success("Original receipt downloaded", { description: stored.fileName });
-          return;
-        }
-      }
+    const content = [
+      "RECIPIO — PURCHASE LEDGER SUMMARY",
+      "Every Purchase. Always Protected.",
+      "----------------------------------------",
+      `Product:          ${purchase.productName}`,
+      `Vendor:           ${purchase.vendor}`,
+      `Invoice Number:   ${purchase.invoiceNumber || "N/A"}`,
+      `Purchase Date:    ${formatDate(purchase.purchaseDate, preferences.dateFormat)}`,
+      `Amount Paid:      ${formatCurrency(purchase.amount, preferences.currency)}`,
+      `Category:         ${purchase.category}`,
+      `Warranty:         ${
+        purchase.warrantyDurationMonths > 0
+          ? `${purchase.warrantyDurationMonths} Months (Expires ${formatDate(
+              purchase.warrantyExpiryDate,
+              preferences.dateFormat
+            )})`
+          : "No warranty recorded"
+      }`,
+      `Return Deadline:  ${
+        purchase.returnDeadline
+          ? formatDate(purchase.returnDeadline, preferences.dateFormat)
+          : "N/A"
+      }`,
+      purchase.rawOcrText ? `\n--- EXTRACTED OCR TEXT ---\n${purchase.rawOcrText}` : "",
+      "----------------------------------------",
+      "Synced with Recipio Supabase Cloud",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
-      // Fallback summary for records without an attached original binary file
-      const content = [
-        "RECIPIO — PURCHASE LEDGER SUMMARY",
-        "Every Purchase. Always Protected.",
-        "----------------------------------------",
-        `Product:          ${purchase.productName}`,
-        `Vendor:           ${purchase.vendor}`,
-        `Invoice Number:   ${purchase.invoiceNumber || "N/A"}`,
-        `Purchase Date:    ${formatDate(purchase.purchaseDate, preferences.dateFormat)}`,
-        `Amount Paid:      ${formatCurrency(purchase.amount, preferences.currency)}`,
-        `Category:         ${purchase.category}`,
-        `Warranty:         ${
-          purchase.warrantyDurationMonths > 0
-            ? `${purchase.warrantyDurationMonths} Months (Expires ${formatDate(
-                purchase.warrantyExpiryDate,
-                preferences.dateFormat
-              )})`
-            : "No warranty recorded"
-        }`,
-        `Return Deadline:  ${
-          purchase.returnDeadline
-            ? formatDate(purchase.returnDeadline, preferences.dateFormat)
-            : "N/A"
-        }`,
-        `Original File:    ${purchase.receiptFileName} (${purchase.receiptFileSize})`,
-        purchase.rawOcrText ? `\n--- EXTRACTED OCR TEXT ---\n${purchase.rawOcrText}` : "",
-        "----------------------------------------",
-        "Stored locally via IndexedDB (Recipio)",
-      ]
-        .filter(Boolean)
-        .join("\n");
-
-      const blob = new Blob([content], { type: "text/plain;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${purchase.invoiceNumber || purchase.id}-receipt.txt`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast.success("Receipt summary downloaded", { description: purchase.receiptFileName });
-    })();
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${purchase.invoiceNumber || purchase.id}-receipt.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Receipt summary downloaded");
   };
 
   const downloadAllReceipts = () => {
@@ -775,16 +763,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const unreadCount = useMemo(() => notifications.filter((n) => !n.read).length, [notifications]);
+  const auth: AuthState = useMemo(
+    () => ({ isAuthenticated: Boolean(session?.user), keepSignedIn: true }),
+    [session]
+  );
 
   const value: AppContextValue = {
+    userId,
     purchases,
+    categories,
     notifications,
     reminders,
     profile,
     preferences,
     auth,
     isHydrating,
-    storageAdapterName: storageService.adapter.adapterName,
+    storageAdapterName: "Supabase PostgreSQL + Private Storage",
     browserNotificationPermission,
     enableBrowserNotifications,
     sendTestBrowserNotification,
@@ -795,25 +789,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     updateProfile,
     updatePreferences,
     updateReminderSchedule,
+    createCategory,
+    deleteCategory,
     addPurchase,
     updatePurchase,
     deletePurchase,
     deletePurchasesBulk,
-    getStoredReceiptFile,
+    getSignedReceiptUrl,
+    createReminder,
+    updateReminder,
     markNotificationRead,
     markAllNotificationsRead,
     deleteNotification,
     clearReadNotifications,
     completeReminder,
     dismissReminder,
-    signIn,
+    signInWithPassword,
+    signUpWithPassword,
+    signInWithGoogle,
     signOut,
-    deleteAccountReset,
-    clearAllLocalData,
-    restoreDemoData,
+    updateUserPassword,
+    refreshData,
     exportPurchasesCsv,
     exportVaultBackup,
-    importVaultBackup,
     downloadReceiptFile,
     downloadAllReceipts,
     unreadCount,

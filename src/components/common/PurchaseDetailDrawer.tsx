@@ -44,7 +44,7 @@ export function PurchaseDetailDrawer() {
     updatePurchase,
     deletePurchase,
     downloadReceiptFile,
-    getStoredReceiptFile,
+    getSignedReceiptUrl,
   } = useApp();
 
   const purchase = purchases.find((p) => p.id === selectedPurchaseId) ?? null;
@@ -52,8 +52,7 @@ export function PurchaseDetailDrawer() {
   const setEditing = (next: boolean) => setDrawerMode(next ? "edit" : "view");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [storedObjectUrl, setStoredObjectUrl] = useState<string | null>(null);
-  const [storedMimeType, setStoredMimeType] = useState<string | null>(null);
+  const [signedUrl, setSignedUrl] = useState<string | null>(null);
   const [draft, setDraft] = useState<Partial<Purchase>>({});
 
   useEffect(() => {
@@ -65,24 +64,18 @@ export function PurchaseDetailDrawer() {
 
   useEffect(() => {
     let active = true;
-    let createdUrl: string | null = null;
-    setStoredObjectUrl(null);
-    setStoredMimeType(null);
+    setSignedUrl(null);
 
-    if (purchase?.hasStoredFile) {
-      void getStoredReceiptFile(purchase.id).then((rec) => {
-        if (!active || !rec?.blob) return;
-        createdUrl = URL.createObjectURL(rec.blob);
-        setStoredObjectUrl(createdUrl);
-        setStoredMimeType(rec.mimeType);
+    if (purchase?.receiptImagePath) {
+      void getSignedReceiptUrl(purchase.receiptImagePath).then((url) => {
+        if (active && url) setSignedUrl(url);
       });
     }
 
     return () => {
       active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [purchase?.id, purchase?.hasStoredFile, getStoredReceiptFile]);
+  }, [purchase?.id, purchase?.receiptImagePath, getSignedReceiptUrl]);
 
   if (!purchase) return null;
 
@@ -95,11 +88,9 @@ export function PurchaseDetailDrawer() {
   const rDays = returnEval.daysRemaining;
   const previewSrc =
     purchase.receiptPreviewDataUrl ||
-    (storedObjectUrl && storedMimeType && storedMimeType.startsWith("image/") ? storedObjectUrl : undefined);
+    (signedUrl && purchase.receiptFileType !== "pdf" ? signedUrl : undefined);
   const storedPdfUrl =
-    storedObjectUrl && (storedMimeType === "application/pdf" || purchase.receiptFileType === "pdf")
-      ? storedObjectUrl
-      : undefined;
+    signedUrl && purchase.receiptFileType === "pdf" ? signedUrl : undefined;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();

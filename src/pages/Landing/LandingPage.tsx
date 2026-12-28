@@ -18,7 +18,7 @@ import { formatCurrency, getWarrantyStatus } from "@/utils/format";
 
 export function LandingPage() {
   const navigate = useNavigate();
-  const { auth, profile, purchases, preferences, signIn, resolvedTheme, setTheme } = useApp();
+  const { auth, purchases, preferences, resolvedTheme, setTheme } = useApp();
 
   const ledgerStats = useMemo(() => {
     const active = purchases.filter((p) => {
@@ -30,10 +30,11 @@ export function LandingPage() {
   }, [purchases]);
 
   const handleOpenWorkspace = () => {
-    if (!auth.isAuthenticated) {
-      signIn(profile.email || "mayan@recipio.in", true);
+    if (auth.isAuthenticated) {
+      navigate("/dashboard");
+    } else {
+      navigate("/signin");
     }
-    navigate("/dashboard");
   };
 
   return (

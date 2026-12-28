@@ -125,7 +125,7 @@ export function AddPurchaseModal({ open, onOpenChange }: AddPurchaseModalProps) 
     });
   };
 
-  const onSubmit = (values: PurchaseFormValues) => {
+  const onSubmit = async (values: PurchaseFormValues) => {
     const months = Number(values.warrantyDurationMonths) || 0;
     const wStart = months > 0 ? values.warrantyStartDate || "" : "";
     const wExpiry =
@@ -134,39 +134,44 @@ export function AddPurchaseModal({ open, onOpenChange }: AddPurchaseModalProps) 
           calculateWarrantyExpiry({ startDate: wStart, durationMonths: months })
         : values.warrantyExpiryDate || "";
 
-    addPurchase(
-      {
-        productName: values.productName.trim(),
-        vendor: values.vendor.trim(),
-        invoiceNumber: values.invoiceNumber?.trim() || "",
-        purchaseDate: values.purchaseDate,
-        amount: values.amount,
-        currency: "INR",
-        originalAmount: values.amount,
-        category: values.category,
-        warrantyDurationMonths: months,
-        warrantyProvider: values.warrantyProvider?.trim() || undefined,
-        warrantyStartDate: wStart,
-        warrantyExpiryDate: wExpiry,
-        returnDeadline: values.returnDeadline || "",
-        receiptFileName:
-          attachedFile?.name ??
-          `${values.vendor.trim().replace(/\s+/g, "_") || "receipt"}_${values.purchaseDate}.txt`,
-        receiptFileType: attachedFile?.type ?? "pdf",
-        receiptFileSize: attachedFile?.size ?? "—",
-        receiptPreviewDataUrl: attachedFile?.previewDataUrl,
-        ocrExtracted: false,
-        extractionSource: "manual",
-        notes: values.notes?.trim() || undefined,
-      },
-      attachedFile?.file
-    );
-    toast.success("Purchase saved", {
-      description: `${values.productName} added to your Receipt Vault.`,
-    });
-    reset(makeDefaultValues());
-    setAttachedFile(null);
-    onOpenChange(false);
+    try {
+      await addPurchase(
+        {
+          productName: values.productName.trim(),
+          vendor: values.vendor.trim(),
+          invoiceNumber: values.invoiceNumber?.trim() || "",
+          purchaseDate: values.purchaseDate,
+          amount: values.amount,
+          currency: "INR",
+          originalAmount: values.amount,
+          category: values.category,
+          warrantyDurationMonths: months,
+          warrantyProvider: values.warrantyProvider?.trim() || undefined,
+          warrantyStartDate: wStart,
+          warrantyExpiryDate: wExpiry,
+          returnDeadline: values.returnDeadline || "",
+          receiptFileName:
+            attachedFile?.name ??
+            `${values.vendor.trim().replace(/\s+/g, "_") || "receipt"}_${values.purchaseDate}.txt`,
+          receiptFileType: attachedFile?.type ?? "pdf",
+          receiptFileSize: attachedFile?.size ?? "—",
+          receiptPreviewDataUrl: attachedFile?.previewDataUrl,
+          ocrExtracted: false,
+          extractionSource: "manual",
+          notes: values.notes?.trim() || undefined,
+        },
+        attachedFile?.file
+      );
+      toast.success("Purchase saved", {
+        description: `${values.productName} saved to Supabase Receipt Vault.`,
+      });
+      reset(makeDefaultValues());
+      setAttachedFile(null);
+      onOpenChange(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save purchase.";
+      toast.error("Save failed", { description: msg });
+    }
   };
 
   return (

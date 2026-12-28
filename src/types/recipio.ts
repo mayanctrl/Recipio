@@ -39,7 +39,16 @@ export interface Purchase {
   receiptFileSize: string;
   receiptMimeType?: string;
   receiptPreviewDataUrl?: string;
-  hasStoredFile?: boolean; // True when original Blob is saved in IndexedDB receipt_files store
+  receiptImagePath?: string; // Private Supabase Storage object path
+  hasStoredFile?: boolean; // True when original file is saved in Storage / local blob
+  paymentMethod?: string;
+  subtotal?: number | null;
+  taxAmount?: number | null;
+  discountAmount?: number | null;
+  ocrData?: Record<string, unknown> | null;
+  warrantyId?: string;
+  returnPolicyId?: string;
+  categoryId?: string | null;
   lineItems?: ExtractedLineItem[];
   rawOcrText?: string;
   notes?: string;
@@ -73,9 +82,13 @@ export interface NotificationItem {
 }
 
 export interface ReminderRecord {
-  /** Deterministic key preventing duplicates: `${category}:${purchaseId}:${milestoneKey}:${dueDate}` */
+  /** Deterministic key or Supabase UUID */
   id: string;
+  /** Deterministic dedupe key: `${category}:${purchaseId}:${milestoneKey}:${dueDate}` */
+  dedupeKey?: string;
   purchaseId: string;
+  warrantyId?: string | null;
+  returnPolicyId?: string | null;
   productName: string;
   category: "warranty" | "returns";
   milestoneKey: string; // e.g., "30d", "7d", "3d", "1d", "0d", "overdue", "custom"
@@ -124,6 +137,12 @@ export interface AppPreferences {
   currency: CurrencyCode;
   notifications: NotificationPreferences;
   reminderSchedule: ReminderSchedule;
+}
+
+export interface CategoryRecord {
+  id: string;
+  name: string;
+  isDefault: boolean;
 }
 
 export interface AuthState {

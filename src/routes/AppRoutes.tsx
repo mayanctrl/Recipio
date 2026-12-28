@@ -13,8 +13,21 @@ import { SmartScannerPage } from "@/pages/SmartScanner/SmartScannerPage";
 import { WarrantyReturnsPage } from "@/pages/WarrantyReturns/WarrantyReturnsPage";
 
 function ProtectedLayout() {
-  const { auth } = useApp();
+  const { auth, isHydrating } = useApp();
   const location = useLocation();
+
+  if (isHydrating) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-[var(--bg-app)]">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="size-8 animate-spin rounded-full border-2 border-[#00b571] border-t-transparent" />
+          <p className="text-[13px] font-medium text-[var(--text-secondary)]">
+            Restoring your Recipio session...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (!auth.isAuthenticated) {
     return <Navigate to="/signin" replace state={{ from: location.pathname + location.search }} />;
