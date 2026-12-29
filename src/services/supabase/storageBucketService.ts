@@ -1,6 +1,6 @@
 import { supabase } from "@/lib/supabaseClient";
 
-const RECEIPTS_BUCKET = "receipts";
+export const RECEIPTS_BUCKET = "receipts";
 
 function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120);
@@ -8,8 +8,9 @@ function sanitizeFileName(name: string): string {
 
 /**
  * Private Supabase Storage helper for the `receipts` bucket.
- * Always stores objects under `${userId}/${receiptId}/${fileName}` so RLS
- * folder-ownership policies isolate every user's files.
+ * Always stores objects under `${userId}/${receiptId}/${timestamp}_${fileName}` so
+ * folder-ownership RLS policies (`(storage.foldername(name))[1] = auth.uid()::text`)
+ * strictly isolate every user's receipt files.
  */
 export const storageBucketService = {
   async uploadReceiptFile(
@@ -27,6 +28,16 @@ export const storageBucketService = {
       });
 
     if (error) {
+      if (/bucket not found/i.test(error.message)) {
+        throw new Error(
+          `Storage upload failed: Private bucket "${RECEIPTS_BUCKET}" was not found in Supabase Storage. Create a private bucket named "${RECEIPTS_BUCKET}" in Supabase Dashboard -> Storage.`
+        );
+      }
+      if (/row-level security/i.test(error.message) || /accessdenied/i.test(error.message)) {
+        throw new Error(
+          `Storage upload failed: Permission denied by Storage RLS policies on bucket "${RECEIPTS_BUCKET}". Ensure authenticated users can INSERT into their own user-ID folder.`
+        );
+      }
       throw new Error(`Storage upload failed: ${error.message}`);
     }
     return objectPath;

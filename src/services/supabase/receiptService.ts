@@ -212,14 +212,24 @@ export const receiptService = {
     );
     const categoryId = purchase.categoryId ?? matchedCategory?.id ?? null;
 
+    const rollbackReceiptBundle = async () => {
+      await supabase.from("return_policies").delete().eq("receipt_id", receiptId).eq("user_id", userId);
+      await supabase.from("warranties").delete().eq("receipt_id", receiptId).eq("user_id", userId);
+      await supabase.from("receipt_items").delete().eq("receipt_id", receiptId).eq("user_id", userId);
+      await supabase.from("receipts").delete().eq("id", receiptId).eq("user_id", userId);
+      if (uploadedPath) {
+        await storageBucketService.deleteReceiptFile(uploadedPath).catch(() => undefined);
+      }
+    };
+
     const itemsToInsert =
       purchase.lineItems && purchase.lineItems.length > 0
         ? purchase.lineItems.map((li) => ({
             receipt_id: receiptId,
             user_id: userId,
             category_id: categoryId,
-            product_name: li.name,
-            quantity: li.quantity ?? 1,
+            product_name: li.name.trim() || purchase.productName.trim(),
+            quantity: Math.max(1, Math.round(li.quantity ?? 1)),
             unit_price: li.unitPrice ?? null,
             total_price: li.totalPrice ?? null,
           }))
@@ -241,13 +251,15 @@ export const receiptService = {
       .select("*");
 
     if (itemsErr) {
-      throw new Error(`Receipt saved, but failed to save line items: ${itemsErr.message}`);
+      await rollbackReceiptBundle();
+      throw new Error(`Failed to save receipt items: ${itemsErr.message}`);
     }
 
     const primaryItemId = (insertedItems?.[0] as DbReceiptItem | undefined)?.id ?? null;
 
     let warrantyId: string | undefined;
-    if (purchase.warrantyDurationMonths > 0 || purchase.warrantyExpiryDate) {
+    const normalizedDurationMonths = Math.max(0, Math.round(purchase.warrantyDurationMonths || 0));
+    if (normalizedDurationMonths > 0 || purchase.warrantyExpiryDate) {
       const { data: wRow, error: wErr } = await supabase
         .from("warranties")
         .insert({
@@ -258,27 +270,33 @@ export const receiptService = {
           warranty_provider: purchase.warrantyProvider ?? null,
           start_date: purchase.warrantyStartDate || null,
           end_date: purchase.warrantyExpiryDate || null,
-          duration_months: purchase.warrantyDurationMonths,
+          duration_months: normalizedDurationMonths,
           status: "active",
         })
         .select("id")
         .single();
 
       if (wErr) {
-        throw new Error(`Receipt saved, but warranty insert failed: ${wErr.message}`);
+        await rollbackReceiptBundle();
+        throw new Error(`Failed to save warranty: ${wErr.message}`);
       }
       warrantyId = wRow?.id;
     }
 
     let returnPolicyId: string | undefined;
-    if (purchase.returnDeadline || (purchase.returnPeriodDays && purchase.returnPeriodDays > 0)) {
+    const normalizedReturnDays =
+      purchase.returnPeriodDays !== null && purchase.returnPeriodDays !== undefined
+        ? Math.max(0, Math.round(purchase.returnPeriodDays))
+        : null;
+
+    if (purchase.returnDeadline || (normalizedReturnDays !== null && normalizedReturnDays > 0)) {
       const { data: rRow, error: rErr } = await supabase
         .from("return_policies")
         .insert({
           user_id: userId,
           receipt_id: receiptId,
           receipt_item_id: primaryItemId,
-          return_period_days: purchase.returnPeriodDays ?? null,
+          return_period_days: normalizedReturnDays,
           purchase_date: purchase.purchaseDate,
           return_deadline: purchase.returnDeadline || null,
           status: "open",
@@ -287,7 +305,8 @@ export const receiptService = {
         .single();
 
       if (rErr) {
-        throw new Error(`Receipt saved, but return policy insert failed: ${rErr.message}`);
+        await rollbackReceiptBundle();
+        throw new Error(`Failed to save return policy: ${rErr.message}`);
       }
       returnPolicyId = rRow?.id;
     }

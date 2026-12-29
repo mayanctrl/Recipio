@@ -413,6 +413,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     setPurchases((prev) => [created, ...prev]);
 
+    // Persist automatic reminders in `reminders` table for warranty expiry & return deadline
+    const createdReminders: ReminderRecord[] = [];
+    if (created.warrantyExpiryDate) {
+      try {
+        const wRem = await reminderService.createReminder(
+          userId,
+          {
+            receiptId: created.id,
+            warrantyId: created.warrantyId ?? null,
+            title: `${created.productName} warranty expires on ${created.warrantyExpiryDate}`,
+            description: `${created.warrantyProvider || created.vendor} warranty coverage ends on ${created.warrantyExpiryDate}.`,
+            reminderType: "warranty",
+            scheduledAt: created.warrantyExpiryDate,
+          },
+          [created, ...purchases]
+        );
+        createdReminders.push(wRem);
+      } catch {
+        // Non-fatal if reminder insert fails
+      }
+    }
+
+    if (created.returnDeadline) {
+      try {
+        const rRem = await reminderService.createReminder(
+          userId,
+          {
+            receiptId: created.id,
+            returnPolicyId: created.returnPolicyId ?? null,
+            title: `${created.productName} return window closes on ${created.returnDeadline}`,
+            description: `${created.vendor} return eligibility expires on ${created.returnDeadline}.`,
+            reminderType: "returns",
+            scheduledAt: created.returnDeadline,
+          },
+          [created, ...purchases]
+        );
+        createdReminders.push(rRem);
+      } catch {
+        // Non-fatal if reminder insert fails
+      }
+    }
+
+    if (createdReminders.length > 0) {
+      setDbReminders((prev) => [...prev, ...createdReminders]);
+    }
+
     // Persist an in-app notification in `notifications`
     try {
       const notif = await notificationService.createNotification(userId, {
