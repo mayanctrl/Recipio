@@ -12,7 +12,7 @@ import { categoryService } from "@/services/supabase/categoryService";
 import { notificationService } from "@/services/supabase/notificationService";
 import { receiptService } from "@/services/supabase/receiptService";
 import { reminderService, type CreateReminderInput } from "@/services/supabase/reminderService";
-import { settingsService } from "@/services/supabase/settingsService";
+import { settingsService, DEFAULT_NEW_USER_PREFERENCES } from "@/services/supabase/settingsService";
 import { storageBucketService } from "@/services/supabase/storageBucketService";
 import type {
   AppPreferences,
@@ -29,24 +29,7 @@ import type {
 import { getTodayISODate } from "@/utils/dateUtils";
 import { formatCurrency, formatDate, getReturnStatus, getWarrantyStatus } from "@/utils/format";
 
-const DEFAULT_PREFERENCES: AppPreferences = {
-  theme: "light",
-  dateFormat: "DD MMM YYYY",
-  currency: "INR",
-  notifications: {
-    emailNotifications: true,
-    warrantyReminders: true,
-    returnAlerts: true,
-    browserNotifications: false,
-  },
-  reminderSchedule: {
-    days30: true,
-    days7: true,
-    days3: true,
-    days1: true,
-    customDate: "",
-  },
-};
+const DEFAULT_PREFERENCES: AppPreferences = DEFAULT_NEW_USER_PREFERENCES;
 
 const THEME_CACHE_KEY = "recipio_ui_theme";
 
@@ -57,7 +40,7 @@ function readCachedTheme(): ThemeMode {
   } catch {
     // ignore
   }
-  return "light";
+  return DEFAULT_NEW_USER_PREFERENCES.theme;
 }
 
 interface AppContextValue {
@@ -149,37 +132,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const activeUserIdRef = useRef<string | null>(null);
+  const inFlightWorkspaceLoadRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
   const userId = session?.user?.id ?? null;
 
-  const loadUserWorkspace = useCallback(async (activeSession: Session) => {
+  const loadUserWorkspace = useCallback((activeSession: Session): Promise<void> => {
     const uid = activeSession.user.id;
     const email = activeSession.user.email ?? "";
+
+    // Deduplicate concurrent workspace loads (e.g. initAuth + INITIAL_SESSION + signInWithPassword)
+    if (inFlightWorkspaceLoadRef.current?.userId === uid) {
+      return inFlightWorkspaceLoadRef.current.promise;
+    }
+
     activeUserIdRef.current = uid;
 
-    const [loadedProfile, loadedPrefs, loadedCategories] = await Promise.all([
-      settingsService.getProfile(uid, email),
-      settingsService.getSettings(uid),
-      categoryService.ensureDefaultCategories(uid),
-    ]);
+    const promise = (async () => {
+      const [loadedProfile, loadedPrefs, loadedCategories] = await Promise.all([
+        settingsService.getProfile(uid, email),
+        settingsService.getSettings(uid),
+        categoryService.ensureDefaultCategories(uid),
+      ]);
 
-    const loadedPurchases = await receiptService.listPurchases(uid, loadedCategories);
-    const [loadedReminders, loadedNotifications] = await Promise.all([
-      reminderService.listReminders(uid, loadedPurchases),
-      notificationService.listNotifications(uid),
-    ]);
+      const loadedPurchases = await receiptService.listPurchases(uid, loadedCategories);
+      const [loadedReminders, loadedNotifications] = await Promise.all([
+        reminderService.listReminders(uid, loadedPurchases),
+        notificationService.listNotifications(uid),
+      ]);
 
-    if (activeUserIdRef.current !== uid) return;
+      if (activeUserIdRef.current !== uid) return;
 
-    setProfile(loadedProfile);
-    setPreferences(loadedPrefs);
-    setCategories(loadedCategories);
-    setPurchases(loadedPurchases);
-    setDbReminders(loadedReminders);
-    setDbNotifications(loadedNotifications);
+      setProfile(loadedProfile);
+      setPreferences(loadedPrefs);
+      setCategories(loadedCategories);
+      setPurchases(loadedPurchases);
+      setDbReminders(loadedReminders);
+      setDbNotifications(loadedNotifications);
+    })().finally(() => {
+      if (inFlightWorkspaceLoadRef.current?.userId === uid) {
+        inFlightWorkspaceLoadRef.current = null;
+      }
+    });
+
+    inFlightWorkspaceLoadRef.current = { userId: uid, promise };
+    return promise;
   }, []);
 
   const clearInMemoryWorkspace = useCallback(() => {
     activeUserIdRef.current = null;
+    inFlightWorkspaceLoadRef.current = null;
     setPurchases([]);
     setCategories([]);
     setDbNotifications([]);
@@ -209,9 +209,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     void initAuth();
 
-    const { data: subscription } = authService.onAuthStateChange((_event, nextSession) => {
+    const { data: subscription } = authService.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession);
+
+      // Token refresh does not require re-fetching/re-initializing user_settings
+      if (event === "TOKEN_REFRESHED") return;
+
       if (nextSession) {
         void loadUserWorkspace(nextSession).catch((err) => {
           const msg = err instanceof Error ? err.message : "Failed to load user workspace.";
